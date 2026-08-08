@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Grass — cursor wind</title>
+  <style>
+    /* Reset every element that p5 injects into the DOM so nothing has an
+       inline-descender gap, a default margin, or an inherited box model that
+       would leave a strip of the webview's white default background visible
+       around the canvas edges. */
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      background: #12240f;   /* BG_HEX — matches grassfield.js config */
+      overflow: hidden;
+      /* Same open-hand asset as IslandCursor.swift. WKWebView owns the
+         cursor over the canvas, so AppKit's NSCursor alone is not enough. */
+      cursor: url("open-hand-cursor.png") 12 9, pointer;
+    }
+
+    /* p5 wraps the canvas in a <main> — pin it flush and remove default block spacing. */
+    main {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      cursor: inherit;
+    }
+
+    /* Canvas is inline by default, which reserves descender space and pushes
+       the next box down a few pixels — that gap is exactly the visible white
+       strip. `block` + absolute positioning at (0,0) is the safest guarantee
+       that the sketch covers the whole viewport. Size is left to p5 so its
+       `resizeCanvas` in `windowResized` still owns the pixel dimensions. */
+    canvas {
+      display: block;
+      position: absolute;
+      top: 0;
+      left: 0;
+      cursor: inherit;
+    }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/p5.min.js"></script>
+</head>
+<body>
+  <script src="grassfield.js"></script>
+</body>
+</html>

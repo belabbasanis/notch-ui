@@ -1,0 +1,29 @@
+# Build products
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Xcode
+IslandF1.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
+IslandF1.xcodeproj/xcuserdata/
+*.xccheckout
+*.xcscmblueprint
+
+# macOS
+.DS_Store
+**/.DS_Store
+
+# Local / editor
+.claude/
+*.swp
+*~
+
+# Python venv leftovers
+.venv/
+__pycache__/
