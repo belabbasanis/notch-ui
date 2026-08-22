@@ -31,11 +31,33 @@ enum NotchPresentation {
 
 /// What the notch has to say. Add cases here rather than adding booleans.
 enum NotchPhase: Equatable {
-    /// Nothing is running. Next race, countdown, championship top three.
+    /// Nothing is running and nothing has recently finished. Next race,
+    /// countdown, championship top three.
     case dormant
 
-    /// A qualifying session is under way.
-    case live(QualifyingState)
+    /// A session is under way — practice or qualifying.
+    case live(SessionState)
+
+    /// The most recent session of this weekend has finished. Its
+    /// classification stands until the next one starts, because "the sprint
+    /// qualifying you just watched" is more use than a countdown to Sunday.
+    case result(SessionResultState)
+}
+
+/// Which binding of the terminal grid is on screen.
+///
+/// The two Figma frames (`1036:5124`, `1037:5310`) are the same table read
+/// two ways: the top of the order, and the drop zone. During Q1 and Q2 both
+/// are worth seeing and neither is worth losing, so the panel alternates
+/// rather than choosing.
+enum TerminalTableView: Int, Equatable {
+    /// Positions 1-7. Who is quick.
+    case standings
+
+    /// The cut position downwards. Who is going out.
+    case eliminations
+
+    var other: TerminalTableView { self == .standings ? .eliminations : .standings }
 }
 
 @MainActor
@@ -49,9 +71,9 @@ final class NotchViewModel: ObservableObject {
     /// user lands back on whatever they were last looking at.
     @Published private(set) var slideIndex: Int = 0
 
-    /// Total slides in the carousel. Currently 1 — the grass field only.
-    /// The F1 slide (index 1 in NotchContentView) is parked while the grass
-    /// gets optimised; restore by bumping this back to 2.
+    /// Total slides in the carousel. F1 only for now — grass is parked.
+    /// Restore grass as slide 1 by bumping this to 2 and re-adding the case
+    /// in `NotchContentView.expandedSlide`.
     static let slideCount = 1
 
     /// The screen this instance is bound to. Nil means "wherever we launched".
@@ -65,9 +87,20 @@ final class NotchViewModel: ObservableObject {
     /// effect anchored to the top edge.
     @Published var gestureProgress: CGFloat = 0
 
-    /// Soft grass ambient bed — fades in on expand, loops with a fade seam,
-    /// fades out on collapse. Owned here so every open path (hover / pull /
-    /// tap) hits the same start/stop without the view layer caring.
+    /// Whether the island is currently standing in for the sign-in form.
+    /// Mirrored from the view, which owns the auth observation — the same
+    /// arrangement as `reduceMotion`. Needed here because the form is not the
+    /// terminal screen and must not open the island to its size.
+    @Published private(set) var requiresSignIn = false
+
+    /// Which binding of the terminal grid the expanded panel is showing.
+    /// Only meaningful while a segment can eliminate anyone; otherwise it is
+    /// pinned to `.standings` and the rotation never starts.
+    @Published private(set) var tableView: TerminalTableView = .standings
+
+    /// Soft grass ambient bed — only while the grass slide is on stage.
+    /// F1-only for now, so expand/collapse no longer starts it; keep the
+    /// instance so re-enabling grass is a one-line restore.
     private let grassAmbient = GrassAmbientAudio()
 
     // MARK: Animation
@@ -113,7 +146,7 @@ final class NotchViewModel: ObservableObject {
         guard let velocity, velocity != 0 else {
             return opening ? Self.openAnimation : Self.closeAnimation
         }
-        let travel = NotchMetrics.openSize.height - collapsedSize.height
+        let travel = expandedSize.height - collapsedSize.height
         let toTarget = opening ? travel : -travel
         let relativeVelocity = toTarget != 0 ? velocity / toTarget : 0
         return .interpolatingSpring(
@@ -130,18 +163,38 @@ final class NotchViewModel: ObservableObject {
         return false
     }
 
+    /// Whether the collapsed pill has anything to put in its ears — a running
+    /// session or a finished one. Only a true dormant notch hugs the hardware.
+    var hasSessionContent: Bool {
+        switch phase {
+        case .dormant: return false
+        case .live, .result: return true
+        }
+    }
+
     /// Collapsed width. Dormant hugs the physical notch; live widens by the
     /// two ears needed for the badge, clock and bubble.
     var collapsedSize: CGSize {
-        guard isLive else { return physicalNotchSize }
+        guard hasSessionContent else { return physicalNotchSize }
         return CGSize(
             width: physicalNotchSize.width + NotchMetrics.liveEarWidth * 2,
             height: physicalNotchSize.height
         )
     }
 
+    /// What the island opens to. The terminal screen is much larger than the
+    /// dormant panel, so this follows the content rather than being a
+    /// constant — see `NotchMetrics.dormantOpenSize`.
+    var expandedSize: CGSize {
+        guard !requiresSignIn else { return NotchMetrics.dormantOpenSize }
+        switch phase {
+        case .live, .result: return NotchMetrics.openSize
+        case .dormant:       return NotchMetrics.dormantOpenSize
+        }
+    }
+
     var size: CGSize {
-        presentation == .expanded ? NotchMetrics.openSize : collapsedSize
+        presentation == .expanded ? expandedSize : collapsedSize
     }
 
     var topRadius: CGFloat {
@@ -169,7 +222,7 @@ final class NotchViewModel: ObservableObject {
         withAnimation(presentationAnimation(opening: true, velocity: velocity)) {
             presentation = .expanded
         }
-        grassAmbient.start()
+        syncTableRotation()
     }
 
     func collapse(velocity: CGFloat? = nil) {
@@ -178,11 +231,22 @@ final class NotchViewModel: ObservableObject {
             presentation = .collapsed
             gestureProgress = 0
         }
+        syncTableRotation(reset: true)
         grassAmbient.stop()
     }
 
     func toggle() {
         presentation == .expanded ? collapse() : expand()
+    }
+
+    /// Set from the view when the auth state changes. Animated here rather
+    /// than at the call site because it moves `expandedSize`, and every
+    /// mutation that moves geometry is the view model's to animate.
+    func setRequiresSignIn(_ value: Bool) {
+        guard value != requiresSignIn else { return }
+        withAnimation(reduceMotion ? Self.reducedMotionAnimation : Self.phaseAnimation) {
+            requiresSignIn = value
+        }
     }
 
     // MARK: Slides
@@ -196,6 +260,68 @@ final class NotchViewModel: ObservableObject {
         }
     }
 
+    // MARK: Terminal table
+    //
+    // The standings/elimination alternation. Owned here rather than by the
+    // panel for the same reason every other animated mutation is: the view
+    // must not run a second `.animation(value:)` against the same state, or
+    // one driver silently wins and the reduced-motion branch goes dead.
+
+    /// How long each binding holds before the other takes over.
+    private static let tableRotationInterval: Duration = .seconds(6)
+
+    private var tableRotation: Task<Void, Never>?
+
+    /// True when there is a second binding worth rotating to — i.e. somebody
+    /// can still be eliminated. Q3, practice and races have no drop zone, so
+    /// the panel simply shows the standings and nothing moves.
+    var alternatesTable: Bool {
+        guard presentation == .expanded else { return false }
+        switch phase {
+        case .live(let session):    return session.cut != nil
+        case .result, .dormant:     return false
+        }
+    }
+
+    /// Flip to the other binding. Also used as the expanded tap action, which
+    /// is why it restarts the timer: a deliberate switch should get a full
+    /// dwell, not whatever was left of the current one.
+    func advanceTableView() {
+        guard alternatesTable else { return }
+        withAnimation(reduceMotion ? Self.reducedMotionAnimation : F1Theme.swap) {
+            tableView = tableView.other
+        }
+        startTableRotation()
+    }
+
+    /// (Re)start the 6s cadence. Cheap to call repeatedly — it cancels first.
+    private func startTableRotation() {
+        stopTableRotation()
+        guard alternatesTable else { return }
+        tableRotation = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.tableRotationInterval)
+                guard !Task.isCancelled, let self, self.alternatesTable else { return }
+                withAnimation(self.reduceMotion ? Self.reducedMotionAnimation : F1Theme.swap) {
+                    self.tableView = self.tableView.other
+                }
+            }
+        }
+    }
+
+    private func stopTableRotation() {
+        tableRotation?.cancel()
+        tableRotation = nil
+    }
+
+    /// Called whenever something that decides `alternatesTable` has changed.
+    /// Collapsing also resets to the standings, so reopening the island always
+    /// starts from the top of the order rather than mid-cycle.
+    private func syncTableRotation(reset: Bool = false) {
+        if reset { tableView = .standings }
+        alternatesTable ? startTableRotation() : stopTableRotation()
+    }
+
     // MARK: Phase
 
     /// Applied from the session feed. Animated because the collapsed pill
@@ -203,9 +329,14 @@ final class NotchViewModel: ObservableObject {
     /// the notch reacting rather than as a layout glitch.
     func apply(_ newPhase: NotchPhase) {
         guard newPhase != phase else { return }
+        let couldAlternate = alternatesTable
         withAnimation(reduceMotion ? Self.reducedMotionAnimation : Self.phaseAnimation) {
             phase = newPhase
         }
+        // Reset only when the drop zone appears or disappears — a poll that
+        // merely reorders the sheet must not yank the reader back to the
+        // standings mid-cycle.
+        syncTableRotation(reset: couldAlternate != alternatesTable)
     }
 
     /// Call after a display reconfiguration so the collapsed pill matches the
@@ -227,13 +358,13 @@ final class NotchViewModel: ObservableObject {
 
     /// Dormant, then every synthetic state, then back to dormant.
     private var demoStates: [NotchPhase] {
-        [.dormant] + QualifyingState.previewAll.map { .live($0.state) }
+        [.dormant] + SessionState.previewAll.map { .live($0.state) }
     }
 
     /// Name of the state a further tap would land on. Useful when wiring this
     /// to anything that wants to label itself.
     var currentDemoName: String {
-        demoIndex == 0 ? "Dormant" : QualifyingState.previewAll[demoIndex - 1].name
+        demoIndex == 0 ? "Dormant" : SessionState.previewAll[demoIndex - 1].name
     }
 
     /// Step to the next synthetic state.

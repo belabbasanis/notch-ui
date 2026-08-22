@@ -12,6 +12,7 @@
 //  not another boolean on the view model.
 //
 
+import AppKit
 import SwiftUI
 
 @MainActor
@@ -21,6 +22,7 @@ struct NotchContentView: View {
 
     let data: NotchData
 
+    @ObservedObject private var auth = OpenF1Auth.shared
     @State private var isHovering = false
     @State private var hoverTask: Task<Void, Never>?
 
@@ -63,10 +65,24 @@ struct NotchContentView: View {
         .animation(NotchViewModel.interactiveAnimation, value: vm.gestureProgress)
         .contentShape(Rectangle())
         .onHover(perform: handleHover)
-        .onTapGesture { handleTap() }
-        .gesture(pullGesture)
-        .onAppear { vm.reduceMotion = reduceMotion }
+        .modifier(IslandInputGestures(
+            enabled: !showsSignIn,
+            onTap: handleTap,
+            pull: pullGesture
+        ))
+        .onAppear {
+            vm.reduceMotion = reduceMotion
+            vm.setRequiresSignIn(showsSignIn)
+        }
         .onChange(of: reduceMotion) { vm.reduceMotion = reduceMotion }
+        .onChange(of: showsSignIn) { _, needsInput in
+            vm.setRequiresSignIn(needsInput)
+            if needsInput {
+                AppDelegate.current?.focusNotch()
+            } else {
+                AppDelegate.current?.releaseNotchFocus()
+            }
+        }
     }
 
     // MARK: - Motion tokens
@@ -139,12 +155,6 @@ struct NotchContentView: View {
     @ViewBuilder
     private var liquidGlassIsland: some View {
         let shape = NotchShape(topRadius: vm.topRadius, bottomRadius: vm.bottomRadius)
-        // Collapsed pill sits over arbitrary wallpaper — needs a heavy tint
-        // so light text stays legible. Expanded keeps the lighter tint so the
-        // grass/slide content is unaffected.
-        let tint = vm.presentation == .expanded
-            ? Color.black.opacity(0.72)
-            : Color.black.opacity(0.92)
         islandContent
             .frame(width: vm.size.width, height: vm.size.height)
             .clipShape(shape)
@@ -155,7 +165,11 @@ struct NotchContentView: View {
                     shape.fill(Color.black)
                 }
             }
-            .glassEffect(.regular.tint(tint), in: shape)
+            .modifier(IslandGlassStyle(
+                shape: shape,
+                presentation: vm.presentation,
+                slideIndex: vm.slideIndex
+            ))
             .frame(maxWidth: .infinity, alignment: .top)
     }
 
@@ -204,8 +218,8 @@ struct NotchContentView: View {
     //   presentation × phase   — collapsed pill vs expanded canvas,
     //                            dormant vs live. Structural.
     //   slideIndex             — which project is on stage while expanded.
-    //                            Content-only. Slide 0 is the grass field;
-    //                            slide 1 is F1 (which itself branches on phase).
+    //                            Content-only. Slide 0 is F1. Grass is
+    //                            parked (see slideCount).
     //
     // Collapsed content is always the F1 project — the collapsed pill is the
     // one thing on screen most of the time and belongs to whatever is being
@@ -230,6 +244,15 @@ struct NotchContentView: View {
             )
             .transition(swapTransition)
 
+        case (.collapsed, .result(let result)):
+            SessionResultPill(
+                state: result,
+                earWidth: NotchMetrics.liveEarWidth,
+                notchWidth: vm.physicalNotchSize.width,
+                height: vm.physicalNotchSize.height
+            )
+            .transition(swapTransition)
+
         case (.expanded, _):
             expandedSlide
                 .transition(swapTransition)
@@ -244,9 +267,9 @@ struct NotchContentView: View {
         Group {
             switch vm.slideIndex {
             case 0:
-                GrassSlide(playing: vm.presentation == .expanded)
-            case 1:
                 f1Slide
+            // Grass parked — restore with `slideCount = 2` and:
+            // case 1: GrassSlide(playing: vm.presentation == .expanded)
             default:
                 EmptyView()
             }
@@ -268,23 +291,58 @@ struct NotchContentView: View {
     @ViewBuilder
     private var f1Slide: some View {
         VStack(spacing: 0) {
-            Spacer(minLength: vm.physicalNotchSize.height)
+            // Notch clearance, plus a little so the first row of content is
+            // not sitting directly against the hardware cutout.
+            //
+            // The terminal screen does NOT take it: its status band is
+            // designed to sit *beside* the cutout in the ears, and a spacer
+            // here would push it down by the height of the notch and cost the
+            // panel its last row. It carries its own insets in
+            // `TerminalLayout` instead.
+            if !usesTerminalScreen {
+                Spacer(minLength: vm.physicalNotchSize.height + PanelLayout.topClearance)
+            }
             Group {
-                switch vm.phase {
-                case .dormant:
-                    RacePanel(data: data, animating: true)
-                case .live(let session):
-                    LiveQualifyingPanel(
-                        state: session,
-                        circuitPath: data.circuit.path,
-                        animating: true
-                    )
+                if showsSignIn {
+                    OpenF1SignInPanel()
+                } else {
+                    switch vm.phase {
+                    case .dormant:
+                        RacePanel(data: data, animating: true)
+                    case .live(let session):
+                        LiveQualifyingPanel(
+                            state: session,
+                            tableView: vm.tableView,
+                            raceStart: data.race.raceStartUtc,
+                            animating: true
+                        )
+                    case .result(let result):
+                        SessionResultPanel(
+                            state: result,
+                            raceStart: data.race.raceStartUtc,
+                            animating: true
+                        )
+                    }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 14)
+            .padding(.horizontal, terminalOrSignIn ? 0 : PanelLayout.horizontalPadding)
+            .padding(.bottom, terminalOrSignIn ? 0 : PanelLayout.bottomPadding)
+            .padding(.horizontal, showsSignIn ? 8 : 0)
+            .padding(.bottom, showsSignIn ? 18 : 0)
         }
     }
+
+    /// Whether the current phase renders the terminal screen, which owns all
+    /// of its own padding.
+    private var usesTerminalScreen: Bool {
+        if showsSignIn { return false }
+        switch vm.phase {
+        case .live, .result: return true
+        case .dormant:       return false
+        }
+    }
+
+    private var terminalOrSignIn: Bool { usesTerminalScreen || showsSignIn }
 
     // MARK: Collapsed, dormant
     //
@@ -319,24 +377,43 @@ struct NotchContentView: View {
         .frame(height: vm.physicalNotchSize.height)
     }
 
+    /// Unsigned-in first expand: the island itself is the sign-in surface.
+    private var showsSignIn: Bool {
+        !auth.isSignedIn
+    }
+
     // MARK: - Tap
     //
     // Two responsibilities, split on presentation:
     //
-    //   expanded  — advance the slide carousel. This is the whole point of
-    //               tap now that hover already handles opening.
-    //   collapsed — the DEBUG state cycler in debug builds (fastest way to
-    //               judge a layout), toggle in release.
+    //   expanded  — cycle the F1 demo pages (dormant race panel → Q1 → … →
+    //               Q3 → dormant). That is the in-island pagination. Project
+    //               slides (grass, etc.) stay parked at slideCount = 1.
+    //   collapsed — DEBUG still uses the same cycler so a closed pill can
+    //               preview live ears; release toggles open/close.
 
     private func handleTap() {
-        if vm.presentation == .expanded {
-            vm.advanceSlide()
-        } else {
-            #if DEBUG
+        if showsSignIn { return }
+
+        #if DEBUG
+        // Option-click, not plain click. The synthetic states carry invented
+        // lap times, and wiring them to the primary tap meant every ordinary
+        // interaction with the island replaced real feed data with fiction —
+        // indistinguishable from the feed being broken. Demo state is also
+        // still in the menu bar, which is the discoverable way in.
+        if NSEvent.modifierFlags.contains(.option) {
             vm.cycleDemoState()
-            #else
+            return
+        }
+        #endif
+
+        if vm.presentation == .expanded {
+            // The live SessionFeed owns phase, so a tap cannot change what the
+            // session is doing — but it can change which half of it you are
+            // looking at. No-op outside Q1/Q2, where there is no drop zone.
+            vm.advanceTableView()
+        } else {
             vm.toggle()
-            #endif
         }
     }
 
@@ -361,9 +438,11 @@ struct NotchContentView: View {
 
             if hovering {
                 vm.expand()
-            } else {
+                if showsSignIn { AppDelegate.current?.focusNotch() }
+            } else if !showsSignIn {
                 vm.collapse()
             }
+            if !showsSignIn { AppDelegate.current?.releaseNotchFocus() }
         }
     }
 
@@ -427,6 +506,84 @@ struct NotchContentView: View {
                     vm.gestureProgress = 0
                 }
             }
+    }
+}
+
+/// Tap + pull are disabled while the sign-in form is up so fields and the
+/// Sign in button actually receive clicks.
+private struct IslandInputGestures<Pull: Gesture>: ViewModifier {
+    let enabled: Bool
+    let onTap: () -> Void
+    let pull: Pull
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .simultaneousGesture(TapGesture().onEnded(onTap))
+                .gesture(pull, including: .subviews)
+        } else {
+            content
+        }
+    }
+}
+
+// MARK: - Liquid Glass style
+//
+// Glass variants come from Apple's Liquid Glass API — there is no public
+// blur-radius knob; blur strength is owned by the system material.
+//
+//   Docs: https://developer.apple.com/documentation/swiftui/view/glasseffect(_:in:)
+//         https://developer.apple.com/documentation/swiftui/applying-liquid-glass-to-custom-views
+//   WWDC: Meet Liquid Glass (WWDC25-219) — `.regular` vs `.clear`
+//
+// From WWDC25-219, `.clear` is for when ALL three hold:
+//   1. Over media-rich content (here: the desktop wallpaper behind the panel)
+//   2. Content is not hurt by a dimming layer
+//   3. Foreground content is bold/bright (F1 uses light type on glass)
+// Untinted `.regular` in this floating NSPanel read as an opaque milk slab
+// with no glass sense — `.clear` + the documented dimming layer is the
+// official path to higher translucency.
+
+/// Applies the documented glass variant per island state.
+@available(macOS 26.0, *)
+private struct IslandGlassStyle: ViewModifier {
+    let shape: NotchShape
+    let presentation: NotchPresentation
+    let slideIndex: Int
+
+    /// Dimming layer Apple requires under `.clear` so labels stay legible
+    /// while the wallpaper still reads through the glass.
+    ///
+    /// 0.82, not 0.35. The value has to be derived from the worst case, not
+    /// chosen by eye against one wallpaper, because the notch floats over
+    /// whatever the user has behind it — and the sunrise photo it was tuned
+    /// against is nowhere near the worst case.
+    ///
+    /// Worst case is a white desktop. At 0.82 the composite behind the text
+    /// is #2e2e2e (relative luminance 0.0273), which against the two type
+    /// colours gives:
+    ///
+    ///     inkMuted #a1a1aa  →  5.3:1   (WCAG AA needs 4.5:1 for body text)
+    ///     ink      #fafafa  → 12.9:1
+    ///
+    /// At the old 0.35 the same worst case lands around 1.3:1 on the muted
+    /// column — the gaps, the circuit name and the FINISHED stamp were
+    /// effectively invisible over a bright background.
+    private static let clearDimming = Color.black.opacity(0.82)
+
+    func body(content: Content) -> some View {
+        switch (presentation, slideIndex) {
+        case (.expanded, 0):
+            // F1 — `.clear` over wallpaper + dimming (WWDC25-219).
+            content
+                .background(shape.fill(Self.clearDimming))
+                .glassEffect(.clear, in: shape)
+        case (.expanded, _):
+            // Reserved for grass / future slides — darker regular tint.
+            content.glassEffect(.regular.tint(Color.black.opacity(0.72)), in: shape)
+        case (.collapsed, _):
+            content.glassEffect(.regular.tint(Color.black.opacity(0.92)), in: shape)
+        }
     }
 }
 

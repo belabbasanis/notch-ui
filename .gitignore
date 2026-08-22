@@ -20,6 +20,9 @@ IslandF1.xcodeproj/xcuserdata/
 **/.DS_Store
 
 # Local / editor
+# OpenF1 credentials live in ~/Library/Application Support/IslandF1/
+**/openf1-credentials.json
+**/openf1-token.json
 .claude/
 *.swp
 *~

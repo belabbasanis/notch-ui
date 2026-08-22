@@ -33,7 +33,9 @@ final class NotchWindow: NSPanel {
             defer: false
         )
 
-        // Transparent chrome — the SwiftUI content draws the only visible pixels.
+        // Transparent chrome — required for Liquid Glass to sample the desktop
+        // behind this panel. An opaque hosting layer turns `.glassEffect` into
+        // a flat milk slab with no blur (common NSPanel pitfall).
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
@@ -57,12 +59,40 @@ final class NotchWindow: NSPanel {
         hidesOnDeactivate = false
         animationBehavior = .none
 
-        contentView = NSHostingView(rootView: content)
+        let host = NotchHostingView(rootView: content)
+        host.wantsLayer = true
+        host.layer?.isOpaque = false
+        host.layer?.backgroundColor = NSColor.clear.cgColor
+        contentView = host
     }
 
-    // A borderless panel refuses key status by default. We want it, so that
-    // SwiftUI controls inside the expanded notch are actually usable.
-    override var canBecomeKey: Bool { true }
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .rightMouseDown,
+           AppDelegate.current?.islandContains(windowPoint: event.locationInWindow) == true {
+            AppDelegate.current?.popNotchMenu(with: event)
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    /// Whether the panel may take key status right now.
+    ///
+    /// Only the sign-in form needs it — it has text fields. Granting it
+    /// unconditionally meant every click on the island made the panel key,
+    /// and a system material re-renders when its window's key state changes:
+    /// the glass visibly jumped brightness on click, for no reason the user
+    /// could connect to anything they had done. Key status is a text-input
+    /// capability here, not a general one, so it is granted per need.
+    var acceptsKey = false
+
+    // A borderless panel refuses key status by default.
+    override var canBecomeKey: Bool { acceptsKey }
+
+    /// Hand key status back, so the surface stops rendering active.
+    func relinquishKey() {
+        acceptsKey = false
+        if isKeyWindow { resignKey() }
+    }
 
     // But never main — this is an accessory surface, not a document window.
     override var canBecomeMain: Bool { false }
@@ -78,4 +108,11 @@ final class NotchWindow: NSPanel {
             )
         )
     }
+}
+
+/// Hosts the SwiftUI tree. Right-clicks are handled on the panel
+/// (`NotchWindow.sendEvent`) because SwiftUI `.contextMenu` does not fire on
+/// a non-activating overlay.
+private final class NotchHostingView<Content: View>: NSHostingView<Content> {
+    override var isOpaque: Bool { false }
 }

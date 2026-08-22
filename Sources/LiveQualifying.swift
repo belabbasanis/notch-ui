@@ -15,7 +15,7 @@ import SwiftUI
 
 struct LiveQualifyingPill: View {
 
-    let state: QualifyingState
+    let state: SessionState
     /// Width of one ear. Nothing can be drawn over the physical notch, so the
     /// content lives in the strips either side of it.
     let earWidth: CGFloat
@@ -48,7 +48,7 @@ struct LiveQualifyingPill: View {
                 .fill(state.flag.color)
                 .frame(width: 5, height: 5)
 
-            Text(state.phase.description)
+            Text(state.phaseLabel)
                 .font(F1Theme.mono(10, .semibold))
                 .foregroundStyle(F1Theme.ink)
 
@@ -79,7 +79,7 @@ struct LiveQualifyingPill: View {
                         .font(F1Theme.mono(10, .semibold))
                         .foregroundStyle(F1Theme.f1)
                 } else {
-                    Text("POLE")
+                    Text(state.segment.leaderLabel)
                         .font(F1Theme.mono(8, .medium))
                         .tracking(0.6)
                         .foregroundStyle(F1Theme.inkMuted)
@@ -94,179 +94,105 @@ struct LiveQualifyingPill: View {
     }
 }
 
-// MARK: - Expanded
+// MARK: - Row selection
 
-struct LiveQualifyingPanel: View {
+extension SessionState {
 
-    let state: QualifyingState
-    let circuitPath: String
-    var animating: Bool
+    /// The rows one binding of the terminal grid shows.
+    ///
+    /// `.standings` is the top of the order — who is quick. `.eliminations`
+    /// starts at the cut position, so the first row is the last car through
+    /// and everything under it is on the way out; that first row is the whole
+    /// point, which is why it is the one drawn in white.
+    ///
+    /// Falls back to the standings whenever there is no cut, so Q3, practice
+    /// and races cannot end up rendering an empty elimination table.
+    func terminalRows(view: TerminalTableView) -> [TerminalRowModel] {
+        let bests = bestSectors
 
-    /// How many rows fit. Enough to show the cut with context either side.
-    private let visibleRows = 8
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 16) {
-            VStack(spacing: 8) {
-                CircuitTrace(
-                    pathData: circuitPath,
-                    color: state.flag == .red ? F1Theme.f1 : F1Theme.neon,
-                    animating: animating
-                )
-                .frame(width: 96, height: 96)
-
-                clock
-            }
-
-            VStack(alignment: .leading, spacing: 0) {
-                header
-                Spacer(minLength: 6)
-                table
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    // MARK: Clock
-
-    private var clock: some View {
-        VStack(spacing: 1) {
-            Text(state.clock.text)
-                .font(F1Theme.mono(20, .semibold))
-                .foregroundStyle(state.clock.running ? F1Theme.ink : F1Theme.f1)
-                .contentTransition(.numericText(countsDown: true))
-
-            Text(state.clock.running ? "REMAINING" : "SUSPENDED")
-                .font(F1Theme.mono(7, .medium))
-                .tracking(0.8)
-                .foregroundStyle(F1Theme.inkMuted)
-        }
-    }
-
-    // MARK: Header
-
-    private var header: some View {
-        HStack(spacing: 6) {
-            Text(state.phase.description)
-                .font(F1Theme.mono(13, .bold))
-                .foregroundStyle(F1Theme.ink)
-
-            Circle()
-                .fill(state.flag.color)
-                .frame(width: 5, height: 5)
-
-            Text(state.circuitName.uppercased())
-                .font(F1Theme.mono(9, .medium))
-                .tracking(0.8)
-                .foregroundStyle(F1Theme.inkMuted)
-                .lineLimit(1)
-
-            Spacer(minLength: 0)
-
-            if let cut = state.cut {
-                Text("TOP \(cut) ADVANCE")
-                    .font(F1Theme.mono(8, .medium))
-                    .tracking(0.6)
-                    .foregroundStyle(F1Theme.inkMuted.opacity(0.8))
-            }
-        }
-    }
-
-    // MARK: Table
-
-    private var table: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(rows.enumerated()), id: \.element.id) { index, entry in
-                LiveQualifyingRow(
+        guard view == .eliminations, let cut else {
+            return order.prefix(TerminalLayout.visibleRows).map { entry in
+                TerminalRowModel(
                     entry: entry,
-                    eliminated: state.isEliminated(entry)
+                    focused: entry.position == 1,
+                    bestSectors: bests
                 )
-
-                // The elimination line, drawn between the last surviving car
-                // and the first eliminated one. This is the whole point of the
-                // panel: everything above it is through.
-                if let cut = state.cut,
-                   entry.position == cut,
-                   index < rows.count - 1
-                {
-                    cutLine
-                }
             }
         }
+
+        return order
+            .filter { $0.position >= cut }
+            .prefix(TerminalLayout.visibleRows)
+            .map { entry in
+                TerminalRowModel(
+                    entry: entry,
+                    focused: entry.position == cut,
+                    bestSectors: bests,
+                    // The leader is never in this window; a POLE chip here
+                    // would be an artefact of a driver having no gap yet.
+                    showsLeaderChip: false
+                )
+            }
     }
 
-    /// A window around the cut rather than the top N. In Q1 the top eight are
-    /// not in danger and nobody is watching them; positions either side of the
-    /// line are the entire story.
-    private var rows: [QualifyingEntry] {
-        guard let cut = state.cut else {
-            return Array(state.order.prefix(visibleRows))
-        }
-
-        let above = (visibleRows - 1) / 2
-        let firstPosition = max(1, cut - above)
-        return state.order
-            .filter { $0.position >= firstPosition }
-            .prefix(visibleRows)
-            .map { $0 }
+    /// Header cell for the POS column. The elimination view recolours it and
+    /// renames it — the single cell that separates the two Figma frames.
+    func positionHeader(view: TerminalTableView) -> TerminalCell {
+        view == .eliminations && cut != nil
+            ? .chip("ELI", F1Theme.Terminal.deficit)
+            : .chip("POS", F1Theme.Terminal.chip)
     }
 
-    private var cutLine: some View {
-        HStack(spacing: 5) {
-            Rectangle()
-                .fill(F1Theme.f1)
-                .frame(height: 1)
-
-            Text("CUT")
-                .font(F1Theme.mono(7, .bold))
-                .tracking(0.8)
-                .foregroundStyle(F1Theme.f1)
-        }
-        .padding(.vertical, 2)
-        .transition(.opacity)
+    /// Right-hand header readout: how long is left in this segment.
+    ///
+    /// The Figma puts a countdown to the next event here. During a running
+    /// session that is the wrong number by two orders of magnitude — nobody
+    /// watching SQ1 wants hours to the race — so the slot keeps its shape and
+    /// changes its subject. It turns red with the clock when a red flag stops
+    /// the session, which is the only way a frozen readout is distinguishable
+    /// from a frozen app.
+    var terminalStatus: TerminalStatus {
+        TerminalStatus(
+            label: "\(phaseLabel) REMAINING:",
+            value: clock.text,
+            tint: clock.running ? F1Theme.Terminal.ok : F1Theme.Terminal.live
+        )
     }
 }
 
-// MARK: - Row
+// MARK: - Expanded
 
-/// One line of the live timing screen.
+/// The live timing screen, from Figma `1036:5124` / `1037:5310`.
 ///
-/// Same skeleton as `LeaderRow` in the dormant panel — position, team colour,
-/// name — but the trailing number is gap to pole rather than championship
-/// points, because during a session that is the only number anyone reads.
-struct LiveQualifyingRow: View {
+/// This view holds no geometry and no styling of its own: it binds a
+/// `SessionState` onto `TerminalPanel` and lets `TerminalLayout` own the
+/// grid. Adding a column here means adding it to `TerminalColumn` and
+/// `TerminalLayout.columns`, not to a stack in this file.
+struct LiveQualifyingPanel: View {
 
-    let entry: QualifyingEntry
-    let eliminated: Bool
+    let state: SessionState
+
+    /// Which binding is on stage. Owned by `NotchViewModel`, which also owns
+    /// the animation that swaps it — see the motion rules in CLAUDE.md.
+    let tableView: TerminalTableView
+
+    /// Lights out, for the footer. Nil when the calendar has no time yet.
+    let raceStart: Date?
+
+    var animating: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text("\(entry.position)")
-                .font(F1Theme.mono(10, .medium))
-                .foregroundStyle(F1Theme.inkMuted)
-                .frame(width: 14, alignment: .trailing)
-
-            Capsule()
-                .fill(entry.teamColor)
-                .frame(width: 2.5, height: 11)
-
-            Text(entry.last)
-                .font(F1Theme.ui(11, .medium))
-                .foregroundStyle(F1Theme.ink)
-                .lineLimit(1)
-
-            Spacer(minLength: 4)
-
-            Text(entry.gapText)
-                .font(F1Theme.mono(10, .medium))
-                .foregroundStyle(entry.gap == 0 ? F1Theme.ink : F1Theme.inkMuted)
-                .contentTransition(.numericText())
-        }
-        .padding(.vertical, 1.5)
-        // Eliminated cars stay legible but recede. Hiding them would lose the
-        // context that makes the cut mean anything.
-        .opacity(eliminated ? 0.45 : 1)
-        .animation(F1Theme.swap, value: entry.position)
+        TerminalPanel(
+            title: state.circuitName,
+            badge: state.segment.kindLabel,
+            status: state.terminalStatus,
+            ticking: animating,
+            statusBadge: .live,
+            positionHeader: state.positionHeader(view: tableView),
+            rows: state.terminalRows(view: tableView),
+            tableID: tableView.rawValue,
+            footer: TerminalFooter.raceDetails(raceStart)
+        )
     }
 }
 
@@ -277,7 +203,7 @@ struct LiveQualifyingRow: View {
 
 #Preview("Pill — every state") {
     VStack(spacing: 14) {
-        ForEach(QualifyingState.previewAll, id: \.name) { item in
+        ForEach(SessionState.previewAll, id: \.name) { item in
             VStack(spacing: 4) {
                 Text(item.name)
                     .font(.system(size: 9))
@@ -299,35 +225,29 @@ struct LiveQualifyingRow: View {
     .background(Color.gray.opacity(0.35))
 }
 
-#Preview("Panel — Q1 final seconds") {
+@MainActor
+private func previewPanel(
+    _ state: SessionState,
+    view: TerminalTableView = .standings
+) -> some View {
     LiveQualifyingPanel(
-        state: .previewQ1Closing,
-        circuitPath: NotchData.load().circuit.path,
+        state: state,
+        tableView: view,
+        raceStart: Date().addingTimeInterval(180_000),
         animating: true
     )
-    .padding(18)
-    .frame(width: 520, height: 190)
-    .background(Color.black)
+    .frame(width: NotchMetrics.openSize.width, height: NotchMetrics.openSize.height)
+    .background(F1Theme.Terminal.screen)
 }
 
-#Preview("Panel — red flag") {
-    LiveQualifyingPanel(
-        state: .previewRedFlag,
-        circuitPath: NotchData.load().circuit.path,
-        animating: true
-    )
-    .padding(18)
-    .frame(width: 520, height: 190)
-    .background(Color.black)
+#Preview("Panel — Q1 standings") { previewPanel(.previewQ1Closing) }
+
+#Preview("Panel — Q1 drop zone") {
+    previewPanel(.previewQ1Closing, view: .eliminations)
 }
 
-#Preview("Panel — Q3") {
-    LiveQualifyingPanel(
-        state: .previewQ3,
-        circuitPath: NotchData.load().circuit.path,
-        animating: true
-    )
-    .padding(18)
-    .frame(width: 520, height: 190)
-    .background(Color.black)
-}
+#Preview("Panel — red flag") { previewPanel(.previewRedFlag) }
+
+#Preview("Panel — Q3") { previewPanel(.previewQ3) }
+
+#Preview("Panel — practice") { previewPanel(.previewPractice) }

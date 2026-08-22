@@ -19,16 +19,19 @@ struct RacePanel: View {
     var animating: Bool
 
     var body: some View {
-        HStack(alignment: .top, spacing: 18) {
-            CircuitTrace(pathData: data.circuit.path, animating: animating)
-                .frame(width: 118, height: 118)
-
+        // Table leads, circuit trails. The names and times are what gets
+        // read; the trace is identity, and identity belongs where the eye
+        // lands last.
+        HStack(alignment: .top, spacing: PanelLayout.columnGap) {
             VStack(alignment: .leading, spacing: 0) {
                 header
                 Spacer(minLength: 8)
                 leaders
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+
+            CircuitTrace(pathData: data.circuit.path, animating: animating)
+                .frame(width: 118, height: 118)
         }
     }
 

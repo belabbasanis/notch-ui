@@ -55,5 +55,16 @@ target macOS 14; the Liquid Glass path is `#available(macOS 26.0, *)`.
 Verify with:
 
 ```bash
-xcodebuild -project IslandF1.xcodeproj -scheme IslandF1 -configuration Debug build
+xcodebuild -project IslandF1.xcodeproj -scheme IslandF1 -configuration Debug -derivedDataPath build build
 ```
+
+**`-derivedDataPath build` is not optional.** The app that actually gets
+launched lives at `build/Build/Products/Debug/IslandF1.app`. Without the flag
+xcodebuild writes to `~/Library/Developer/Xcode/DerivedData/IslandF1-<hash>/`
+instead, which nothing launches — so the build succeeds, every check passes,
+and the running app is still the old one. That failure is silent and costs a
+whole session before anyone notices the UI never changed.
+
+After adding or removing a file in `Sources/` or `Resources/`, run `xcodegen`
+first: the project lists files individually, so a new file compiles into
+nothing until the project is regenerated.

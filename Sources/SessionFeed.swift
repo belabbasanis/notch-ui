@@ -3,9 +3,9 @@
 //
 //  The seam between "what is happening on track" and "what the notch shows".
 //
-//  Two implementations are intended: `ReplayFeed`, which plays a recorded
-//  session back against the wall clock, and a future `LiveFeed` polling
-//  OpenF1's live endpoints. The views never learn which one is attached.
+//  Two implementations: `ReplayFeed`, which plays a recorded session back
+//  against the wall clock, and `LiveFeed`, which polls OpenF1 during
+//  qualifying. The views never learn which one is attached.
 //
 //  Replay is not scaffolding. The next qualifying session is weeks away, and a
 //  live UI you can observe for one hour, once, is a UI you cannot build. Replay
@@ -198,6 +198,7 @@ final class SessionDirector {
 
     /// Attach a feed and route its updates.
     func attach(_ feed: SessionFeed, apply: @escaping (NotchPhase) -> Void) {
+        if let live = self.feed as? LiveFeed { live.onDetached = nil }
         self.feed?.stop()
         self.feed = feed
         self.apply = apply
@@ -207,25 +208,11 @@ final class SessionDirector {
     }
 
     func detach() {
+        if let live = feed as? LiveFeed { live.onDetached = nil }
         feed?.stop()
         feed = nil
     }
 
-    /// Whether a qualifying session is scheduled to be running now, from the
-    /// bundled schedule alone. No network.
-    ///
-    /// Sprint weekends carry two qualifying sessions under different keys, so
-    /// both are considered.
-    static func qualifyingWindow(in race: RaceInfo, at now: Date = .now) -> Bool {
-        let keys = ["qualifying", "sprintQualifying"]
-        let starts = keys.compactMap { race.weekend[$0] }
-
-        return starts.contains { start in
-            // Armed from 10 minutes before the green light to 75 minutes after,
-            // which covers a red-flagged session running long.
-            now >= start.addingTimeInterval(-600) && now <= start.addingTimeInterval(4_500)
-        }
-    }
 }
 
 // MARK: - Date decoding

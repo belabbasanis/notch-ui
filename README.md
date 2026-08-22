@@ -138,22 +138,60 @@ the **drivers' championship** top three as of the last completed round, and the
 panel is labelled `CHAMPIONSHIP · AFTER ROUND n`. The fastest-sector layout in
 the reference screenshot is not reproducible from any data in either project.
 
-## Live qualifying
+## The weekend
 
 The notch has two independent axes, not one enum:
 
 ```
-presentation:  collapsed | expanded          ← geometry; hover, tap, pull
-phase:         dormant   | live(Qualifying)  ← the world; clock and feed
+presentation:  collapsed | expanded                    ← geometry; hover, tap, pull
+phase:         dormant   | live(Session) | result(…)   ← the world; clock and feed
 ```
 
 They are orthogonal — a session can go live while the notch is expanded, and
 collapsing it doesn't end the session. `NotchContentView` routes on the pair.
 The collapsed *width* is a function of phase: dormant hugs the physical notch,
-live grows an ear on each side (`NotchMetrics.liveEarWidth`).
+anything with something to say grows an ear on each side
+(`NotchMetrics.liveEarWidth`).
 
-**Collapsed live:** flag dot, phase, session clock on the left; the elimination
-bubble on the right — `ALB │ OCO`, the last surviving car and the first
+### What decides the phase
+
+`WeekendFeed` owns the weekend; `LiveFeed` only ever owns one session. That
+split exists because most of a weekend is not inside a session — FP1 ends at
+11:30 and nothing is on track again for three hours — and a feed that only
+knows about sessions has to answer "dormant" for all of it. The notch then
+shows a countdown to Sunday and never the FP1 that just finished.
+
+```
+a session is running          → attach a LiveFeed, forward its state
+one finished this weekend     → its classification, until the next one starts
+outside the weekend entirely  → dormant, and the countdown takes over
+```
+
+The session list comes from OpenF1 (`/v1/sessions` for the meeting nearest the
+bundled race date), not from `notch-data.json`. The bundled calendar has no
+session keys and goes stale; OpenF1's has both.
+
+**Live timing covers practice and qualifying, not races.** A race wants a lap
+counter and intervals; the expanded panel is built around lap times and an
+elimination cut, and has neither. A running race therefore shows the last
+completed session rather than an expired countdown, and its own result appears
+once it finishes.
+
+**Live data is the paid half of OpenF1.** Without a sign-in the notch still
+shows every result — those are free and historical — and simply never attaches
+a live feed.
+
+### One layout, not three
+
+Practice, qualifying and race results share `SessionState` / `SessionEntry`
+rather than growing a parallel set of views. The one structural difference
+between them is whether anyone is eliminated at the end, and Q3 already
+modelled that as "no cut" — so `SessionSegment.eliminates` is the only branch,
+and a practice session renders through the same pill and panel with the cut
+line absent and the leader's column reading `FASTEST` instead of `POLE`.
+
+**Collapsed live:** flag dot, segment label, session clock on the left; the
+elimination bubble on the right — `ALB │ OCO`, the last surviving car and the first
 eliminated one, with the cut drawn between them. In Q3 nobody can be
 eliminated, so it falls back to pole.
 
@@ -170,14 +208,18 @@ Open `NotchContentView.swift` and show the canvas (`⌥⌘↩`). The preview pic
 lists all four routed states plus Q3. `LiveQualifying.swift` has an isolated
 pill preview showing every variant stacked, and three panel previews.
 
-**2. Click the island — the real notch, synthetic data.**
-Run the app and **click the notch**. Each tap steps to the next state:
+**2. Option-click the island — the real notch, synthetic data.**
+Run the app and **option-click the notch**. Each option-tap steps to the next
+state:
+
+Plain clicks toggle the notch open and closed, as they should. Wiring the
+cycler to the primary tap meant every ordinary interaction replaced real feed
+data with invented lap times, which is indistinguishable from the feed being
+broken.
 
 ```
-Dormant → Q1 running → Q1 final seconds → Q1 red flag → Q2 → Q3 → Dormant
-```
-
-Hover still expands and collapses, so tap was free to reassign. The same
+Dormant → FP1 → Q1 running → Q1 final seconds → Q1 red flag → Q2 → Q3 → Dormant
+``` The same
 states are in **menu bar → Demo state** if you want to jump straight to one.
 
 Debug builds only, both of them — a release must never be one tap away from
@@ -202,9 +244,11 @@ Everything — pill width, routing, animation — falls out of that.
 
 ### The feed
 
-`SessionFeed` has two intended implementations. `ReplayFeed` plays a recorded
-session against the wall clock; a future `LiveFeed` polls OpenF1. The views
+`SessionFeed` has two implementations. `ReplayFeed` plays a recorded session
+against the wall clock; `LiveFeed` polls OpenF1 during qualifying. The views
 never learn which is attached.
+
+**Replay (offline)**
 
 ```bash
 # in the f1-atlas repo
@@ -216,6 +260,45 @@ Default fixture is Zandvoort 2025 qualifying (`session_key=9916`) — the same
 circuit as 2026 round 12. The menu bar has **Replay Q1 finish**, which cues 90
 seconds from the flag.
 
+`Resources/quali-fixture.json` is checked in, so replay works out of the box.
+It holds each endpoint's response verbatim, which is the whole point — replay
+and live then run the same derivation. Regenerate with the script above when
+you want a different session. Without the file the three Replay menu items are
+silent no-ops.
+
+**Live (OpenF1)** below also mentions **Live (historical …)**: that path
+replays a completed session through `LiveFeed` itself, pinning the recording's
+first green light to the moment you start it. It exercises the live polling,
+merging and derivation code, which `ReplayFeed` does not.
+
+**Live (OpenF1)**
+
+1. Create a paid account at [openf1.org](https://openf1.org) (live data requires
+   a subscription; historical data is free).
+2. Menu bar → **Sign in to OpenF1…** — the access token is cached under
+   Application Support, and the password is never written to disk. (Not the
+   Keychain: an ad-hoc signed agent cannot reliably own Keychain items.)
+3. During a qualifying window (from the bundled `notch-data.json` schedule),
+   the app auto-arms live when signed in. **Start live** / **Stop live** are
+   always available manually.
+4. Regenerate `notch-data.json` from Grid Atlas when the calendar moves so
+   auto-arm times stay correct:
+
+   ```bash
+   node --experimental-strip-types scripts/export-notch.ts \
+        ../island-f1/Resources/notch-data.json
+   ```
+
+**Validate without a race weekend (Debug build)**
+
+Menu bar → **Live (historical Zandvoort 9916)** — same `LiveFeed` path against
+free historical REST, no sign-in required.
+
+**Attribution**
+
+Timing data from [OpenF1](https://openf1.org) (CC BY-NC-SA 4.0). Unofficial;
+not associated with Formula 1.
+
 Replay is not scaffolding. The next qualifying session is weeks out, and a live
 UI you can observe for one hour, once, is a UI you cannot build.
 
@@ -223,13 +306,33 @@ UI you can observe for one hour, once, is a UI you cannot build.
 
 **Q1/Q2/Q3 boundaries.** OpenF1 tags every race-control record with
 `qualifying_phase`, and `SessionStatus` gives STARTED/FINISHED per phase. No
-parsing of message text, no hardcoded 18/15/12.
+parsing of message text.
+
+**Nothing goes live without `SESSION STARTED`.** OpenF1 begins emitting
+race-control records — stewards' notes, weather bulletins — well before the
+green light: 14 minutes at Zandvoort, 58 at Spa. A feed that opened a phase
+window at the earliest record therefore put the notch live up to an hour
+early, counting down through a session that had not begun. A missing
+`SESSION STARTED` means dormant, with no fallback.
+
+**Segment lengths** are the one thing the live path cannot measure, because a
+running phase has no recorded end. It uses the FIA scheduled green time, and
+that depends on the session: a Grand Prix qualifying runs 18/15/12, a sprint
+qualifying 12/10/8. `QualifyingKind` is read from the `session_name` OpenF1
+resolved, never from the local calendar — driven by the wrong one, a sprint
+session reads 18:00 at the green light and still claims six minutes remaining
+when the chequered flag falls. Recorded sessions ignore this entirely and
+measure wall time minus stoppages.
 
 **The elimination cut.** How many cars advance from Q1 is *unconfirmed for a
 22-car 2026 grid*, so it isn't a constant. `QualifyingTimeline` measures it —
 the number of distinct drivers who set a timed lap in Q2 is exactly the number
 who survived Q1 — and logs a notice if the measurement disagrees with the
 assumed 15/10. The measurement wins.
+
+Only *finished* phases are measured. Counting participants in a phase that is
+still running measures who has set a lap so far, not who advanced — three
+minutes into a live Q2 that reads as a cut of four.
 
 **The session clock.** A red flag stops it. Deriving the countdown from the
 phase start alone would tick straight through a stoppage and show a confidently
