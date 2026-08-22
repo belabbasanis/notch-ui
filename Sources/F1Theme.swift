@@ -139,18 +139,76 @@ extension F1Theme {
         /// LIVE badge stroke and fill, and the clock once it has stopped.
         static let live = Color(hex: "#ff1744")
 
-        /// Fill behind an inverted chip: header cells, POLE, the leader's
-        /// gap. White, so the chip reads as a punched-out label.
-        static let chip = Color.white
+        // MARK: Chips
+        //
+        // Figma `1043:3738` ("Big Notch - Original") reverses the gradient
+        // experiment in `1040:21594`. Chips are SOLID again, and only the two
+        // that carry a result are chips at all — the column headers dropped
+        // their fill entirely and became plain 60% white text.
+        //
+        // That is what makes the table read: three filled cells on a screen of
+        // plain type, rather than twelve competing translucent panels.
+
+        /// Column headers. No fill, just recessed type.
+        static let headerLabel = Color.white.opacity(0.6)
+
+        /// POLE, and anything else marking the leader. Solid white with the
+        /// screen colour punched out of it — the one true inverted cell left.
+        static let leaderChip = Color.white
+
+        /// Session-best sector. The solid end of what used to be a gradient.
+        static let bestChip = Color(hex: "#570fff")
+
+        /// `ELI` in the elimination view.
+        ///
+        /// Not specified in `1043:3738`, which only shows the standings. It is
+        /// derived the same way the purple was: that gradient ran
+        /// `#9162ff -> #570fff` and resolved to its END colour, so the ELI
+        /// gradient `#ff5f40 -> #d10000` resolves to `#d10000`. If the design
+        /// later says otherwise, this is the one value to change.
+        static let eliminatedChip = Color(hex: "#d10000")
+
+        /// Figma specifies `inset 0 0 16.275 rgba(0,0,0,0.2)` on every chip.
+        /// A chip is ~16pt tall, so a 16.275pt inner blur from all four edges
+        /// overlaps across the whole face and resolves to a near-uniform
+        /// darkening. Reproduced as a flat overlay: visually equivalent, and
+        /// it avoids a per-chip blur pass on a surface that morphs every time
+        /// the island opens.
+        static let chipInnerShadow = Color.black.opacity(0.08)
+
+        // MARK: Motion
+
+        /// A chip arriving on a cell that held plain text: a session-best
+        /// sector, or POLE changing hands. Kowalski's "pop in" — the one
+        /// place on this screen where visible bounce is earned, because a
+        /// session-best is rare and his frequency table only allows delight
+        /// for rare moments. 0.3 is the top of the 0.1-0.3 band.
+        static let chipArrival = Animation.spring(duration: 0.2, bounce: 0.3)
+
+        /// The LIVE badge's idle pulse. Opacity only, and slow: this sits at
+        /// the top of the screen for a whole session, so it has to read as a
+        /// heartbeat rather than as something demanding attention.
+        static let livePulse = Animation.easeInOut(duration: 1.8)
+            .repeatForever(autoreverses: true)
+
+        /// Entrance stagger for the grid's rows. 30ms, the bottom of the
+        /// 30-80ms band, because the island opens on hover — that frequency
+        /// tier wants motion reduced, not elaborated. Five rows is a 120ms
+        /// tail, comfortably inside the 0.42s open spring.
+        static let gridStagger: TimeInterval = 0.030
+
+        /// The halo below the panel — Figma's `Ellipse 2`, a soft grey lift
+        /// under the lower half of the screen.
+        static let halo = Color(hex: "#42424a")
 
         /// The dotted rules between bands. Sampled from the Figma's own
         /// separator asset, which is far darker and cooler than `muted` — a
         /// rule at text weight would compete with the data it separates.
         static let rule = Color(hex: "#163842")
 
-        /// The `SPRINT QUALI` pill next to the circuit name — a tint, not an
-        /// inversion, so it sits below the header chips in the hierarchy.
-        static let pill = Color.white.opacity(0.2)
+        /// The session badge beside the circuit name lost its fill in
+        /// `1043:3738` — it is plain white type now, spaced by its padding
+        /// rather than boxed.
 
         // MARK: Type
         //

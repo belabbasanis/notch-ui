@@ -108,6 +108,33 @@ struct NextSession: Equatable {
     let start: Date
 }
 
+/// One driver's lap-time trace, for the comparison chart.
+struct LapTrace: Identifiable, Equatable {
+    let driverNumber: Int
+    let code: String
+    let color: Color
+
+    /// The lap this trace is of, formatted.
+    let lapTime: String
+
+    /// Sector times for that lap, S1..S3. Drives the sector bar.
+    let sectors: [TimeInterval?]
+
+    /// Fraction of the lap at which sectors 1 and 2 end. Empty when the
+    /// sector times were missing.
+    let sectorFractions: [Double]
+
+    /// Speed in km/h, sampled at even fractions of the lap.
+    ///
+    /// This is the shape of the lap: straights high, braking zones as sharp
+    /// dips. Two laps overlaid is the standard telemetry comparison — you can
+    /// see who braked later and who carried more speed through a corner,
+    /// which is the question a classification cannot answer.
+    let speed: [Double]
+
+    var id: Int { driverNumber }
+}
+
 /// A finished session, ready to render.
 struct SessionResultState: Equatable {
     let segment: SessionSegment
@@ -129,6 +156,10 @@ struct SessionResultState: Equatable {
 
     /// The three that matter for the collapsed pill.
     var podium: [SessionEntry] { Array(entries.prefix(3)) }
+
+    /// Speed traces for the top two, for the telemetry comparison. Empty when
+    /// the fetch failed or the session has no usable laps — the chart says so.
+    var traces: [LapTrace] = []
 
     /// Fastest sector time anyone set, S1 / S2 / S3. Drives the purple chips,
     /// exactly as `SessionState.bestSectors` does for a running session.
@@ -210,7 +241,7 @@ struct SessionResultState: Equatable {
         let isRace = segment.isRace
         let sectors = Self.bestSectors(from: laps)
 
-        entries = results
+        let sortedResults = results
             .sorted { a, b in
                 // Unclassified cars have no position and belong at the bottom.
                 switch (a.position, b.position) {
@@ -249,5 +280,6 @@ struct SessionResultState: Equatable {
                     leaderLabel: segment.leaderLabel
                 )
             }
+        entries = sortedResults
     }
 }

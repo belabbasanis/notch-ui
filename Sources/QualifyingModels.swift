@@ -204,11 +204,32 @@ struct SessionClock: Equatable {
     var remaining: TimeInterval
     var running: Bool
 
+    /// `51M 49S`, per Figma `1059:4122` — not `51:49`. A bare colon-clock
+    /// reads as a stopwatch; the unit letters say "time left in this segment",
+    /// and they match the header's countdown directly beside it.
     var text: String {
-        guard remaining > 0 else { return "0:00" }
+        guard remaining > 0 else { return "0S" }
         let total = Int(remaining.rounded())
-        return String(format: "%d:%02d", total / 60, total % 60)
+        let minutes = total / 60
+        let seconds = total % 60
+        return minutes > 0 ? String(format: "%dM %02dS", minutes, seconds) : "\(seconds)S"
     }
+
+    /// How the countdown reads as it runs out.
+    ///
+    /// A stopped clock is red at any remaining value, because a frozen
+    /// readout that still looks healthy is worse than no readout — that is
+    /// what `running` exists to say. Otherwise it escalates: green, amber
+    /// under a minute, red under fifteen seconds.
+    var tint: Color {
+        guard running else { return F1Theme.Terminal.live }
+        if remaining <= 15 { return F1Theme.Terminal.live }
+        if remaining <= 60 { return TrackFlag.yellow.color }
+        return F1Theme.Terminal.ok
+    }
+
+    /// The final ten seconds of a running segment, when each tick pulses.
+    var isFinalCountdown: Bool { running && remaining > 0 && remaining <= 10 }
 }
 
 // MARK: - Entry
@@ -359,7 +380,7 @@ struct SessionState: Equatable {
 extension String {
 
     /// Trims a constructor's entered name down to something that fits the
-    /// TEAM column: ~13 characters at 9.765pt JetBrains Mono.
+    /// TEAM column, which `TerminalLayout.columns` sizes for 12 glyphs.
     ///
     /// OpenF1 returns the full registered entrant name — "Red Bull Racing",
     /// "Haas F1 Team" — which overruns the column and gets truncated at an
@@ -373,6 +394,6 @@ extension String {
                 name = String(name.dropLast(suffix.count))
             }
         }
-        return name.count > 13 ? String(name.prefix(13)) : name
+        return name.count > 12 ? String(name.prefix(12)) : name
     }
 }

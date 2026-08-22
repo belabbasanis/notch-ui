@@ -92,10 +92,20 @@ struct SessionResultPanel: View {
 
     let state: SessionResultState
 
+    /// Which binding is on stage. An ended session alternates its
+    /// classification with the lap chart; see `NotchViewModel.alternateView`.
+    var tableView: TerminalTableView = .standings
+
     /// Lights out, for the footer.
     let raceStart: Date?
 
+    /// Championship round, shown under the mark.
+    var round: Int? = nil
+
     var animating: Bool
+
+    /// Raised while the pointer is over the scrolling list.
+    var onListHover: ((Bool) -> Void)? = nil
 
     var body: some View {
         Group {
@@ -113,13 +123,13 @@ struct SessionResultPanel: View {
 
     private func panel(now: Date) -> some View {
         TerminalPanel(
-            title: state.circuitName,
-            badge: state.segment.kindLabel,
             status: status(now: now),
-            statusBadge: .finished,
-            positionHeader: .chip("POS", F1Theme.Terminal.chip),
+            positionHeader: .header("POS"),
             rows: rows,
-            tableID: TerminalTableView.standings.rawValue,
+            traces: tableView == .chart ? state.traces : nil,
+            round: round,
+            onListHover: onListHover,
+            tableID: tableView.rawValue,
             footer: TerminalFooter.raceDetails(raceStart)
         )
     }
@@ -129,14 +139,13 @@ struct SessionResultPanel: View {
     /// so the fallback names how long ago this one ended rather than going
     /// blank.
     private func status(now: Date) -> TerminalStatus {
+        let finished = "\(state.segment.kindLabel) · FINISHED"
         guard let next = state.next else {
             return TerminalStatus(
-                label: "SESSION:",
-                value: "CLASSIFIED",
-                tint: F1Theme.Terminal.muted
+                state: finished, value: "CLASSIFIED", tint: F1Theme.Terminal.muted
             )
         }
-        return .nextEvent("NEXT \(next.label):", until: next.start, now: now)
+        return .countdown("\(finished) · \(next.label) IN", until: next.start, now: now)
     }
 
     /// Sectors come from `/v1/laps`, which keeps them after the flag — see
@@ -144,7 +153,7 @@ struct SessionResultPanel: View {
     /// fetch failed, which is why the panel does not assume they are there.
     private var rows: [TerminalRowModel] {
         let bests = state.bestSectors
-        return state.entries.prefix(TerminalLayout.visibleRows).map { entry in
+        return state.entries.map { entry in
             TerminalRowModel(
                 entry: entry,
                 focused: entry.position == 1,

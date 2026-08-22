@@ -66,6 +66,10 @@ struct NotchContentView: View {
         .contentShape(Rectangle())
         .onHover(perform: handleHover)
         .modifier(IslandInputGestures(
+            // NOT gated on `isBrowsingList`. Trackpad scrolling arrives as
+            // scroll-wheel events, which a `DragGesture` never sees, so the
+            // pull gesture and the list's scroll cannot conflict — that was
+            // only true of the `ScrollView` this replaced.
             enabled: !showsSignIn,
             onTap: handleTap,
             pull: pullGesture
@@ -232,12 +236,20 @@ struct NotchContentView: View {
     private var islandContent: some View {
         switch (vm.presentation, vm.phase) {
         case (.collapsed, .dormant):
-            dormantPill
-                .transition(swapTransition)
+            NotchPill(
+                trailing: data.race.raceStartUtc.map { .countdown($0) }
+                    ?? .idle(data.race.countryCode),
+                earWidth: NotchMetrics.liveEarWidth,
+                notchWidth: vm.physicalNotchSize.width,
+                height: vm.physicalNotchSize.height
+            )
+            .transition(swapTransition)
 
         case (.collapsed, .live(let session)):
-            LiveQualifyingPill(
-                state: session,
+            NotchPill(
+                trailing: session.order.first.map {
+                    .leader(position: $0.position, code: $0.code, teamColor: $0.teamColor)
+                } ?? .idle(session.phaseLabel),
                 earWidth: NotchMetrics.liveEarWidth,
                 notchWidth: vm.physicalNotchSize.width,
                 height: vm.physicalNotchSize.height
@@ -245,8 +257,10 @@ struct NotchContentView: View {
             .transition(swapTransition)
 
         case (.collapsed, .result(let result)):
-            SessionResultPill(
-                state: result,
+            NotchPill(
+                trailing: result.entries.first.map {
+                    .leader(position: $0.position, code: $0.code, teamColor: $0.teamColor)
+                } ?? .idle(result.title),
                 earWidth: NotchMetrics.liveEarWidth,
                 notchWidth: vm.physicalNotchSize.width,
                 height: vm.physicalNotchSize.height
@@ -314,13 +328,18 @@ struct NotchContentView: View {
                             state: session,
                             tableView: vm.tableView,
                             raceStart: data.race.raceStartUtc,
-                            animating: true
+                            round: data.race.round,
+                            animating: true,
+                            onListHover: vm.setBrowsingList
                         )
                     case .result(let result):
                         SessionResultPanel(
                             state: result,
+                            tableView: vm.tableView,
                             raceStart: data.race.raceStartUtc,
-                            animating: true
+                            round: data.race.round,
+                            animating: true,
+                            onListHover: vm.setBrowsingList
                         )
                     }
                 }
@@ -343,39 +362,6 @@ struct NotchContentView: View {
     }
 
     private var terminalOrSignIn: Bool { usesTerminalScreen || showsSignIn }
-
-    // MARK: Collapsed, dormant
-    //
-    // Nothing can be drawn over the physical notch, so at rest the content sits
-    // in the strips either side of it — which are zero-width on a real notch
-    // until something widens them.
-
-    private var dormantPill: some View {
-        HStack(spacing: 0) {
-            HStack(spacing: 5) {
-                Text(data.race.flag)
-                    .font(.system(size: 12))
-                Text("R\(data.race.round)")
-                    .font(F1Theme.mono(10, .medium))
-                    .foregroundStyle(F1Theme.inkMuted)
-            }
-            .padding(.leading, 10)
-
-            Spacer(minLength: vm.physicalNotchSize.width * 0.5)
-
-            Group {
-                if let start = data.race.raceStartUtc {
-                    Countdown(to: start, ticking: true)
-                } else {
-                    Text(data.race.countryCode)
-                        .font(F1Theme.mono(10, .medium))
-                        .foregroundStyle(F1Theme.ink)
-                }
-            }
-            .padding(.trailing, 10)
-        }
-        .frame(height: vm.physicalNotchSize.height)
-    }
 
     /// Unsigned-in first expand: the island itself is the sign-in surface.
     private var showsSignIn: Bool {
@@ -511,20 +497,25 @@ struct NotchContentView: View {
 
 /// Tap + pull are disabled while the sign-in form is up so fields and the
 /// Sign in button actually receive clicks.
+///
+/// Gated with `GestureMask` rather than an `if`. Branching the body between
+/// `content.gesture(...)` and a bare `content` gives SwiftUI two different
+/// view trees, so every flip tears the island down and rebuilds it — which
+/// reset the table's entrance state, re-fired `onHover`, and flipped the flag
+/// straight back. The result was a rebuild loop that left the panel blank.
+/// `including:` changes a value, not the structure.
 private struct IslandInputGestures<Pull: Gesture>: ViewModifier {
     let enabled: Bool
     let onTap: () -> Void
     let pull: Pull
 
     func body(content: Content) -> some View {
-        if enabled {
-            content
-                .simultaneousGesture(TapGesture().onEnded(onTap))
-                .gesture(pull, including: .subviews)
-        } else {
-            content
-        }
+        content
+            .simultaneousGesture(TapGesture().onEnded(onTap), including: mask)
+            .gesture(pull, including: enabled ? .subviews : .none)
     }
+
+    private var mask: GestureMask { enabled ? .all : .none }
 }
 
 // MARK: - Liquid Glass style
@@ -551,32 +542,30 @@ private struct IslandGlassStyle: ViewModifier {
     let presentation: NotchPresentation
     let slideIndex: Int
 
-    /// Dimming layer Apple requires under `.clear` so labels stay legible
-    /// while the wallpaper still reads through the glass.
+    /// Fill under the expanded F1 panel.
     ///
-    /// 0.82, not 0.35. The value has to be derived from the worst case, not
-    /// chosen by eye against one wallpaper, because the notch floats over
-    /// whatever the user has behind it — and the sunrise photo it was tuned
-    /// against is nowhere near the worst case.
+    /// Opaque. The Figma frames draw the screen as a solid near-black bezel
+    /// (`#040508`), and every attempt to let the desktop through cost more
+    /// than it returned:
     ///
-    /// Worst case is a white desktop. At 0.82 the composite behind the text
-    /// is #2e2e2e (relative luminance 0.0273), which against the two type
-    /// colours gives:
+    ///     0.82 black   near-opaque anyway, and it flattened the chips
+    ///     0.75 black   the WCAG floor, still reading grey rather than black
+    ///     0.35 tint    visibly transparent and far too light
     ///
-    ///     inkMuted #a1a1aa  →  5.3:1   (WCAG AA needs 4.5:1 for body text)
-    ///     ink      #fafafa  → 12.9:1
+    /// So the panel is the screen colour at full strength. The glass layer is
+    /// kept under it for its edge treatment — the specular rim that makes the
+    /// shape read as a physical object — but it no longer samples the
+    /// wallpaper through the face.
     ///
-    /// At the old 0.35 the same worst case lands around 1.3:1 on the muted
-    /// column — the gaps, the circuit name and the FINISHED stamp were
-    /// effectively invisible over a bright background.
-    private static let clearDimming = Color.black.opacity(0.82)
+    /// The collapsed pill is unaffected and still uses tinted `.regular`.
+    private static let expandedFill = F1Theme.Terminal.screen
 
     func body(content: Content) -> some View {
         switch (presentation, slideIndex) {
         case (.expanded, 0):
-            // F1 — `.clear` over wallpaper + dimming (WWDC25-219).
+            // F1 — solid screen colour. See `expandedFill`.
             content
-                .background(shape.fill(Self.clearDimming))
+                .background(shape.fill(Self.expandedFill))
                 .glassEffect(.clear, in: shape)
         case (.expanded, _):
             // Reserved for grass / future slides — darker regular tint.

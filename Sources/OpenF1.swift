@@ -65,6 +65,18 @@ struct OpenF1Lap: Decodable {
     var sectors: [Double?] { [duration_sector_1, duration_sector_2, duration_sector_3] }
 }
 
+/// One car-telemetry sample. ~3.8 Hz per driver.
+///
+/// Only `speed` is decoded of the endpoint's several channels — throttle,
+/// brake, DRS, gear and rpm are all there, but the delta chart integrates
+/// speed to distance and needs nothing else.
+struct OpenF1CarData: Decodable {
+    let date: Date
+    let driver_number: Int
+    /// km/h. Null on dropped samples.
+    let speed: Int?
+}
+
 struct OpenF1Session: Decodable {
     let session_key: Int
     let session_name: String

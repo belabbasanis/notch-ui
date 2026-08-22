@@ -49,54 +49,63 @@ enum TerminalLayout {
 
     // MARK: Scale
     //
-    // The Figma frame is authored at 0.8138 of a 12/16/24pt ramp, which is why
-    // every raw number below is an odd decimal. This is a SECOND, deliberate
-    // reduction on top of that: at 1.0 the open island is 610x381, which is a
-    // lot of screen for a glanceable HUD.
+    // TWO scales, deliberately decoupled.
     //
-    // Applied here rather than as a `.scaleEffect` on the finished panel, so
-    // the type is rasterized at its real size instead of being rendered at
-    // 9.765 and transformed down — a transform softens stems and kills the
-    // hinting that keeps 8pt monospaced digits crisp.
+    // `scale` shrinks the box — padding, gaps, radii, row heights, the status
+    // band. `typeScale` sizes the text. They used to be one number, which made
+    // the panel smaller by making the text smaller with it; at 0.85 the rows
+    // landed at 8.3pt and the footer at 6.9pt, which is where a monospaced
+    // timing sheet stops being glanceable.
     //
-    // Uniform, so every fit ratio established at 1.0 survives: if `POS` fitted
-    // its chip before, it fits now. Do not scale individual tokens.
+    // Decoupling them is only safe because `columns` below is derived from the
+    // content each column must hold at the current `rowSize`, rather than from
+    // Figma's proportions. Every fit ratio is recomputed instead of assumed,
+    // so raising `typeScale` widens the columns rather than truncating them.
     //
-    // The floor is roughly 0.8. Below that the footer and the LIVE badge drop
-    // under 6.5pt, and the muted `#96b6cb` columns on near-black stop being
-    // readable at a glance — that pairing is the design's lowest contrast and
-    // is what fails first.
+    // Applied at layout, never as a `.scaleEffect` on the finished panel: a
+    // transform renders type at its nominal size and shrinks it, which softens
+    // stems and discards the hinting that keeps small monospaced digits crisp.
     static let scale: CGFloat = 0.85
 
-    /// One Figma dimension, scaled.
+    /// Type stays at the Figma frame's own size (Bermuda-DPT `1040:21594`).
+    static let typeScale: CGFloat = 1.0
+
+    /// One Figma *geometry* dimension, scaled.
     static func s(_ figma: CGFloat) -> CGFloat { figma * scale }
 
-    // MARK: Columns
+    /// One Figma *type* dimension, scaled.
+    static func t(_ figma: CGFloat) -> CGFloat { figma * typeScale }
 
-    /// POS · DRIVER · TEAM · GAP · SEC 1 · SEC 2 · SEC 3, in Figma widths.
-    ///
-    /// The first column is 29 rather than the frame's 26.041. That column's
-    /// header is a chip, and a chip is `chipPaddingH` either side of its
-    /// label: `POS` and `ELI` are three glyphs at 0.6em of the row size, so
-    /// the content box needs 27.35 at 1.0 and Figma's own 26.041 overflows
-    /// it. Figma draws the overflow; SwiftUI truncated it and the header read
-    /// `P…`.
-    static let columns: [CGFloat] = [29, 81.377, 81.377, 58.592, 52.081, 52.081, 52.081]
-        .map(s)
+    // MARK: Type
+
+    static let rowSize = t(9.765)
+    static let badgeSize = t(8.138)
+    static let footerSize = t(8.138)
+
+    /// JetBrains Mono's advance width, measured from the bundled face: exactly
+    /// 0.600 em at every size. The column derivation below depends on the font
+    /// being monospaced — if the face ever changes, re-measure.
+    static let monoAdvance: CGFloat = 0.600
+
+    /// Width of `count` glyphs at the row size.
+    static func glyphs(_ count: Int) -> CGFloat {
+        CGFloat(count) * rowSize * monoAdvance
+    }
+
+    // MARK: Screen
+
+    /// Padding inside a chip — header cells, POLE, session-best sectors.
+    static let chipPaddingH = s(4.883)
+    static let chipPaddingV = s(1.628)
+    /// `1043:3738` squares the chips off — POLE has no radius at all and the
+    /// sector chip has 1. At this size the two are indistinguishable, so both
+    /// use 1.
+    static let chipRadius: CGFloat = 1
 
     /// Gap between columns.
     static let columnGap = s(13.02)
 
-    /// Width the seven columns and their six gaps actually occupy.
-    static let gridWidth: CGFloat =
-        columns.reduce(0, +) + columnGap * CGFloat(columns.count - 1)
-
-    // MARK: Screen
-
-    /// Inset from the island's edge to the grid. The Figma frame nests a
-    /// 520pt bezel inside a 608pt island and then pads it 19.531 further;
-    /// since the bezel and the island are the same black, the two insets
-    /// collapse into this one number.
+    /// Inset from the island's edge to the grid.
     static let horizontalPadding = s(63)
 
     /// Vertical rhythm between the header, the rules, the grid and the footer.
@@ -105,14 +114,42 @@ enum TerminalLayout {
     /// Gap between the grid's header row, its rule and the standings.
     static let gridInnerGap = s(1.628)
 
-    /// Padding inside a chip — header cells, POLE, session-best sectors.
-    static let chipPaddingH = s(4.883)
-    static let chipPaddingV = s(1.628)
-    static let chipRadius = s(1.628)
-
     /// Hairline weight of the dotted rules, and their on/off pattern.
     static let ruleHeight = s(0.814)
     static let ruleDash: [CGFloat] = [2, 3].map(s)
+
+    // MARK: Columns
+    //
+    // DERIVED, not proportional. Figma sizes these by eye — 81.377 for DRIVER
+    // and TEAM alike — which left DRIVER 19pt wider than its longest surname
+    // while POS could not fit its own three-letter header. Each column here is
+    // sized to the widest thing it will ever hold, plus one shared breathing
+    // allowance, so the whole table tightens or loosens with the type size
+    // instead of drifting out of alignment with it.
+
+    /// Slack added to every column so glyphs never touch the next gap.
+    static let columnBreathing = s(3.3)
+
+    /// Widest content per column: (glyph count, whether it sits in a chip).
+    /// Worst cases, in order — `POS`/`ELI`; `VERSTAPPEN`/`HULKENBERG`;
+    /// `ASTON MARTIN`/`RACING BULLS` (the 12-char cap in
+    /// `String.shortTeamName`); `+22.708`; `21.082` in a chip.
+    private static let columnContent: [(chars: Int, chip: Bool)] = [
+        (3, true), (10, false), (12, false), (7, false), (6, true), (6, true), (6, true),
+    ]
+
+    /// Header labels also have to fit, and they are always chips.
+    private static let columnHeaders: [Int] = [3, 6, 4, 3, 5, 5, 5]
+
+    static let columns: [CGFloat] = zip(columnContent, columnHeaders).map { content, header in
+        let data = glyphs(content.chars) + (content.chip ? chipPaddingH * 2 : 0)
+        let head = glyphs(header) + chipPaddingH * 2
+        return max(data, head) + columnBreathing
+    }
+
+    /// Width the seven columns and their six gaps actually occupy.
+    static let gridWidth: CGFloat =
+        columns.reduce(0, +) + columnGap * CGFloat(columns.count - 1)
 
     // MARK: Rows
 
@@ -125,92 +162,159 @@ enum TerminalLayout {
     /// Gap between standings rows.
     static let rowGap = s(4.883)
 
+    /// Laid-out height of one line of type, and of a chip wrapping it.
+    static let lineHeight = t(13)
+    static let chipHeight = lineHeight + chipPaddingV * 2
+
     /// Height of one standings row.
     ///
-    /// Fixed, where Figma lets it grow: a row containing a chip is 22.77 tall
-    /// and a row without one is 19.51, so under auto-layout the whole table
-    /// shifts every time a purple sector appears or a driver loses a
-    /// session-best. Live timing does that several times a minute. Pinning
-    /// every row to the taller value costs ~16pt of panel height and buys a
-    /// table that never jumps under the reader.
-    static let rowHeight = s(22.765)
+    /// Pinned to the chip height plus the row's own padding, where Figma lets
+    /// it grow: a row containing a chip is taller than one without, so under
+    /// auto-layout the whole table shifts every time a purple sector appears
+    /// or a driver loses a session-best. Live timing does that several times a
+    /// minute.
+    static let rowHeight = chipHeight + s(3.255) * 2
 
-    /// How many rows the table shows.
-    static let visibleRows = 7
-
-    // MARK: Type
-
-    static let rowSize = s(9.765)
-    static let titleSize = s(13.02)
-    static let badgeSize = s(8.138)
-    static let statusSize = s(8.951)
-    static let statusBadgeSize = s(7.245)
-    static let footerSize = s(8.138)
-
-    /// Laid-out heights of the single-line bands, from the Figma frame.
-    static let headerHeight = s(17)
-    static let footerHeight = s(11)
-    static let chipHeight = s(16.255)
-
-    /// Gap between the circuit name and its session badge.
-    static let titleGap = s(9.765)
-
-    /// Gap between the status label and its value.
-    static let statusGap = s(6.51)
+    /// How many rows the table shows. Five, per Figma `1040:21594` — seven
+    /// made the panel taller than the content justified.
+    static let visibleRows = 5
 
     // MARK: Status band
 
-    /// Height of the band holding the F1 mark and the LIVE badge.
-    ///
-    /// That band sits *beside* the hardware cutout, not below it: the island
-    /// is wider than the notch by a long way, so there is over 100pt of ear
-    /// either side at that height even at this scale. Placing it there is
-    /// what keeps the panel to the Figma's proportions rather than pushing
-    /// everything down by the height of the notch.
-    static let bandHeight = s(24)
-
-    /// Width of the F1 mark. 16:9, matching the asset.
-    static let markWidth = s(42.667)
-
-    /// Space above the band.
-    static let bandTopPadding = s(19)
-
-    /// Space between the band and the screen header. Combined with the two
-    /// above, this is what puts the header clear of the cutout: ~47pt at this
-    /// scale, against a ~32-37pt notch.
-    static let bandBottomPadding = s(12.22)
-
-    /// Gap below the footer.
     static let bottomPadding = s(19.531)
 
-    /// The LIVE / FINISHED badge.
-    static let statusBadgePaddingH = s(5.796)
-    static let statusBadgePaddingV = s(2.898)
-    static let statusBadgeRadius = s(2.898)
-    static let statusBadgeBorder = s(0.725)
+
+
+
+    static let footerHeight = s(11)
+
+    // MARK: Depth
+    //
+    // Two atmospheric layers from Figma `1040:21594`, both clipped to the
+    // island: a scrim that darkens the strip around the hardware cutout, and a
+    // halo that lifts the panel's lower half.
+
+    /// Height of the top scrim. Black at 0.6 against the top edge, clear by
+    /// the bottom of the band.
+    static let scrimHeight = s(19)
+    static let scrimOpacity: Double = 0.6
+
+    /// The halo, from the frame's `Ellipse 2`: a 428.5-radius circle filled
+    /// `#42424a` at 65% under a 200 Gaussian blur, centred 654.5 below the
+    /// island's top edge.
+    ///
+    /// Rebuilt as a radial gradient rather than an actual blurred circle — a
+    /// live 200pt blur would cost a full-surface offscreen pass on every frame
+    /// of the open/close morph.
+    ///
+    /// The stops below are the Gaussian itself, sampled: at distance `r` from
+    /// the centre a blurred disc has alpha `0.65 * phi((428.5 - r) / 200)`.
+    /// A plain two-stop linear ramp was tried first and undershot — it gave a
+    /// 6.5%-to-35.5% lift across the panel where the real curve gives
+    /// 8.4%-to-45.3%, so the bottom never lifted as far as the frame does.
+    private static let haloScale: CGFloat = 519.3 / 608
+
+    /// Distance from the island's top edge to the circle's centre.
+    static let haloCenterY = 654.5 * haloScale
+
+    /// Outer extent. Beyond this the Gaussian is under 0.2% and invisible.
+    static let haloRadius = 1000 * haloScale
+
+    /// `(fraction of haloRadius, alpha)`, sampled every 200 design units.
+    static let haloStops: [(location: CGFloat, opacity: Double)] = [
+        (0.0, 0.640), (0.2, 0.567), (0.4, 0.361),
+        (0.6, 0.127), (0.8, 0.020), (1.0, 0.001),
+    ]
 
     // MARK: Derived panel size
 
+    /// Height of the grid's column-header row — a chip plus its vertical
+    /// padding. The chart's sector bar is pinned to this so both views put
+    /// their heading on the same line.
+    static let gridHeaderHeight: CGFloat = chipHeight + headerRowPadding * 2
+
+    /// Height of the standings list. The chart plots into exactly this, so
+    /// rotating between table and chart moves nothing.
+    static let listHeight: CGFloat = listTopPadding + plotHeight
+
+    /// The list minus its top padding — the space the rows themselves occupy,
+    /// and therefore the space the chart plots into. The chart applies
+    /// `listTopPadding` separately, exactly as `standings` does, so framing it
+    /// to `listHeight` would count that padding twice and push every rule
+    /// below it out of alignment with the table.
+    static let plotHeight: CGFloat =
+        rowHeight * CGFloat(visibleRows) + rowGap * CGFloat(visibleRows - 1)
+
+    /// Width of the POS + DRIVER + TEAM columns and the gaps between them —
+    /// where the chart's legend sits.
+    static let identityBlockWidth: CGFloat =
+        columns[0] + columns[1] + columns[2] + columnGap * 2
+
+    /// Stroke weight for the chart's traces. Solid — the Figma frame draws
+    /// them as 4pt dashes, but at this size a dashed curve reads as noise on
+    /// top of data that is already spiky.
+    static let traceWidth = s(1.8)
+
+    /// How far rows fade at the top of the scrolling list. About one row —
+    /// enough that a row is visibly leaving before it is gone.
+    static let scrollFadeTop: CGFloat = rowHeight * 0.9
+
+    /// And at the bottom, which is deeper.
+    ///
+    /// Figma `1059:4122` runs a gradient over the last 117 of the panel's 329,
+    /// covering roughly the bottom of the list, so the last rows are visibly
+    /// dissolving rather than cut off — the strongest signal that the list
+    /// continues past the fold. 1.6 rows rather than the frame's ~2.2: their
+    /// gradient fades to a colour and leaves the row faintly readable, this
+    /// one fades to nothing, so the same depth would erase the last row
+    /// instead of receding it.
+    static let scrollFadeBottom: CGFloat = rowHeight * 1.6
+
+    // MARK: Header block
+    //
+    // `1059:4122` replaces the old two-part chrome — an F1 mark and LIVE badge
+    // above a circuit-name row — with one block: what is happening and when,
+    // set large on the left, and the mark with the round number on the right.
+
+    /// Height of the whole header block.
+    static let headerBlockHeight = s(120)
+
+    /// Inset inside it.
+    static let headerBlockPadding = s(24)
+
+    /// Gap between the state line and the countdown under it.
+    static let headerBlockGap = s(4)
+
+    /// Gap between the mark and the round number.
+    static let headerMarkGap = s(6)
+
+    /// The mark, larger than the old band's.
+    static let headerMarkHeight = s(27)
+
+    /// The state line: `NEXT EVENT STARTING IN`, `SPRINT QUALI · LIVE`.
+    static let stateSize = t(10)
+
+    /// The countdown itself.
+    static let countdownSize = t(24)
+
+    /// `ROUND 14`.
+    static let roundSize = t(10)
+
+    /// Space between the last row and the footer. Figma leaves 29 here, which
+    /// is where the bottom gradient does its work.
+    static let footerGap = s(29)
+
     static let panelWidth: CGFloat = gridWidth + horizontalPadding * 2
 
-    /// Everything between the top of the header row and the baseline of the
-    /// footer, summed rather than measured so a token change moves the panel
-    /// with it.
-    private static let screenHeight: CGFloat = {
-        let gridHeader = chipHeight + headerRowPadding * 2
-        let list = listTopPadding
-            + rowHeight * CGFloat(visibleRows)
-            + rowGap * CGFloat(visibleRows - 1)
-
-        // header │ gap │ rule │ gap │ [grid header │ inner │ rule │ inner │
-        // list] │ gap │ rule │ gap │ footer
-        return headerHeight + sectionGap + ruleHeight + sectionGap
-            + gridHeader + gridInnerGap + ruleHeight + gridInnerGap + list
-            + sectionGap + ruleHeight + sectionGap + footerHeight
-    }()
+    /// Everything below the header block.
+    ///
+    /// No section rules any more — `1059:4122` removes all three dotted
+    /// separators, so the bands are held apart by spacing alone.
+    private static let screenHeight: CGFloat =
+        gridHeaderHeight + gridInnerGap + listHeight + footerGap + footerHeight
 
     static let panelHeight: CGFloat =
-        bandTopPadding + bandHeight + bandBottomPadding + screenHeight + bottomPadding
+        headerBlockHeight + screenHeight + bottomPadding
 }
 
 // MARK: - Fixed canvas size

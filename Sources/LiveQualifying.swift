@@ -110,8 +110,10 @@ extension SessionState {
     func terminalRows(view: TerminalTableView) -> [TerminalRowModel] {
         let bests = bestSectors
 
+        // The whole order, not a screenful: the list scrolls, and the five
+        // visible rows are a viewport onto it rather than the data itself.
         guard view == .eliminations, let cut else {
-            return order.prefix(TerminalLayout.visibleRows).map { entry in
+            return order.map { entry in
                 TerminalRowModel(
                     entry: entry,
                     focused: entry.position == 1,
@@ -122,7 +124,6 @@ extension SessionState {
 
         return order
             .filter { $0.position >= cut }
-            .prefix(TerminalLayout.visibleRows)
             .map { entry in
                 TerminalRowModel(
                     entry: entry,
@@ -139,8 +140,8 @@ extension SessionState {
     /// renames it — the single cell that separates the two Figma frames.
     func positionHeader(view: TerminalTableView) -> TerminalCell {
         view == .eliminations && cut != nil
-            ? .chip("ELI", F1Theme.Terminal.deficit)
-            : .chip("POS", F1Theme.Terminal.chip)
+            ? .chip("ELI", .eliminated)
+            : .header("POS")
     }
 
     /// Right-hand header readout: how long is left in this segment.
@@ -150,12 +151,16 @@ extension SessionState {
     /// watching SQ1 wants hours to the race — so the slot keeps its shape and
     /// changes its subject. It turns red with the clock when a red flag stops
     /// the session, which is the only way a frozen readout is distinguishable
-    /// from a frozen app.
+    /// from a frozen app, and it escalates green -> amber -> red as the
+    /// segment runs out. See `SessionClock.tint`.
     var terminalStatus: TerminalStatus {
         TerminalStatus(
-            label: "\(phaseLabel) REMAINING:",
+            // The state line carries what the LIVE badge used to: which
+            // session, which segment, and that it is running.
+            state: "\(segment.kindLabel) · \(phaseLabel) LIVE",
             value: clock.text,
-            tint: clock.running ? F1Theme.Terminal.ok : F1Theme.Terminal.live
+            tint: clock.tint,
+            pulses: clock.isFinalCountdown
         )
     }
 }
@@ -179,17 +184,23 @@ struct LiveQualifyingPanel: View {
     /// Lights out, for the footer. Nil when the calendar has no time yet.
     let raceStart: Date?
 
+    /// Championship round, shown under the mark.
+    var round: Int? = nil
+
     var animating: Bool
+
+    /// Raised while the pointer is over the scrolling list.
+    var onListHover: ((Bool) -> Void)? = nil
 
     var body: some View {
         TerminalPanel(
-            title: state.circuitName,
-            badge: state.segment.kindLabel,
+
             status: state.terminalStatus,
             ticking: animating,
-            statusBadge: .live,
             positionHeader: state.positionHeader(view: tableView),
             rows: state.terminalRows(view: tableView),
+            round: round,
+            onListHover: onListHover,
             tableID: tableView.rawValue,
             footer: TerminalFooter.raceDetails(raceStart)
         )

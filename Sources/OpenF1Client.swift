@@ -187,6 +187,25 @@ final class OpenF1Client {
         try await get("laps", params: sessionParams(sessionKey, dateField: "date_start", since: since))
     }
 
+    /// Telemetry for one driver over one lap.
+    ///
+    /// Deliberately narrow: `car_data` is ~3.8 Hz, so a whole session for a
+    /// whole field is hundreds of thousands of rows. Asking for one lap of one
+    /// driver keeps it at ~270.
+    func fetchCarData(
+        sessionKey: Int,
+        driverNumber: Int,
+        from: Date,
+        to: Date
+    ) async throws -> [OpenF1CarData] {
+        try await get("car_data", params: [
+            ("session_key", String(sessionKey)),
+            ("driver_number", String(driverNumber)),
+            ("date>=", from.openF1Filter),
+            ("date<=", to.openF1Filter),
+        ])
+    }
+
     private func sessionParams(
         _ sessionKey: Int,
         dateField: String,

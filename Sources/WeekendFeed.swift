@@ -239,7 +239,7 @@ final class WeekendFeed: SessionFeed {
             guard !results.isEmpty else { return nil }
 
             let profile = SessionProfile(session: finished)
-            let state = SessionResultState(
+            var state = SessionResultState(
                 segment: profile.segment(.q3),
                 circuitName: finished.circuit_short_name ?? race.circuitName,
                 title: profile.resultLabel,
@@ -248,6 +248,9 @@ final class WeekendFeed: SessionFeed {
                 drivers: entrants,
                 laps: laps,
                 next: upcoming(after: now)
+            )
+            state.traces = await telemetryTraces(
+                sessionKey: finished.session_key, laps: laps, entries: state.entries
             )
             self.results[finished.session_key] = state
             log.info(
@@ -258,6 +261,68 @@ final class WeekendFeed: SessionFeed {
             log.error("Result fetch failed: \(error.localizedDescription)")
             return nil
         }
+    }
+
+    /// Speed traces for the top two, for the telemetry comparison.
+    ///
+    /// One `car_data` request per driver, over that driver's own best lap
+    /// only. The endpoint is ~3.8 Hz, so a whole session for a whole field
+    /// would be hundreds of thousands of rows; one lap of one driver is ~270.
+    ///
+    /// Best-effort throughout. Telemetry is the least important thing on the
+    /// panel, and a classification that failed to load because a chart could
+    /// not would be a bad trade — every failure path returns what it has.
+    private func telemetryTraces(
+        sessionKey: Int,
+        laps: [OpenF1Lap],
+        entries: [SessionEntry]
+    ) async -> [LapTrace] {
+        // Each driver's own quickest lap, which is what a comparison shows.
+        var best: [Int: OpenF1Lap] = [:]
+        for lap in laps where lap.is_pit_out_lap != true {
+            guard let duration = lap.lap_duration, lap.date_start != nil else { continue }
+            if let existing = best[lap.driver_number],
+               let existingDuration = existing.lap_duration,
+               existingDuration <= duration { continue }
+            best[lap.driver_number] = lap
+        }
+
+        var traces: [LapTrace] = []
+        for entry in entries.prefix(2) {
+            guard let lap = best[entry.driverNumber],
+                  let start = lap.date_start,
+                  let duration = lap.lap_duration
+            else { continue }
+
+            let data = try? await client.fetchCarData(
+                sessionKey: sessionKey,
+                driverNumber: entry.driverNumber,
+                from: start,
+                to: start.addingTimeInterval(duration)
+            )
+            guard let data, !data.isEmpty else { continue }
+
+            let curve = Telemetry.curve(from: data, lapStart: start, lapDuration: duration)
+            let trace = Telemetry.speedTrace(curve)
+            guard !trace.isEmpty else { continue }
+
+            traces.append(
+                LapTrace(
+                    driverNumber: entry.driverNumber,
+                    code: entry.code,
+                    color: entry.teamColor,
+                    lapTime: entry.lapText,
+                    sectors: lap.sectors.map { $0 },
+                    sectorFractions: Telemetry.sectorFractions(curve, sectors: lap.sectors),
+                    speed: trace
+                )
+            )
+        }
+
+        // A comparison needs two laps. One is just a shape.
+        guard traces.count == 2 else { return [] }
+        log.info("Telemetry loaded: \(traces.map(\.code).joined(separator: " v "))")
+        return traces
     }
 
     /// The next session of the weekend that has not started yet.
