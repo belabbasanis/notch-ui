@@ -149,11 +149,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The default attachment, and what every "stop" returns to.
     ///
-    /// `WeekendFeed` supervises the whole weekend rather than one session: it
-    /// attaches live timing while a session runs, holds the last finished
-    /// session's classification in between, and only reports dormant outside
-    /// the weekend entirely. Nothing here needs to poll a schedule any more —
-    /// that decision moved into the feed, where the OpenF1 calendar is.
+    /// `WeekendFeed` follows OpenF1 `session_key=latest`: live timing while
+    /// that session is running and liveable, otherwise its classification.
     func attachWeekend() {
         isLiveAttached = false
         isManualLive = false

@@ -108,22 +108,9 @@ struct SessionResultPanel: View {
     var onListHover: ((Bool) -> Void)? = nil
 
     var body: some View {
-        Group {
-            if animating, state.next != nil {
-                // Re-render each minute so an hours-and-minutes countdown does
-                // not sit stale for as long as the island is open.
-                TimelineView(.periodic(from: .now, by: 60)) { context in
-                    panel(now: context.date)
-                }
-            } else {
-                panel(now: .now)
-            }
-        }
-    }
-
-    private func panel(now: Date) -> some View {
         TerminalPanel(
-            status: status(now: now),
+            status: status(now: .now),
+            ticking: animating,
             positionHeader: .header("POS"),
             rows: rows,
             traces: tableView == .chart ? state.traces : nil,

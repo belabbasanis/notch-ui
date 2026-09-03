@@ -191,6 +191,12 @@ extension F1Theme {
         static let livePulse = Animation.easeInOut(duration: 1.8)
             .repeatForever(autoreverses: true)
 
+        /// shadcn `shimmer`: one sweep of a highlight band across type.
+        /// Linear, 2s, 20° — constant motion, not a UI transition, so it
+        /// sits outside the sub-300ms budget. Disabled under reduced motion.
+        static let shimmerDuration: TimeInterval = 2
+        static let shimmerAngle: Double = 20
+
         /// Entrance stagger for the grid's rows. 30ms, the bottom of the
         /// 30-80ms band, because the island opens on hover — that frequency
         /// tier wants motion reduced, not elaborated. Five rows is a 120ms

@@ -202,23 +202,18 @@ final class LiveFeed: SessionFeed {
         )
     }
 
-    /// Resolve the current weekend's qualifying session from the bundled schedule.
+    /// Attach to whatever OpenF1 currently calls latest, if it is liveable.
     static func resolve(
         season: Int,
         race: RaceInfo,
         client: OpenF1Client = .shared
     ) async throws -> LiveFeed {
-        let (session, circuit) = try await client.resolveQualifyingSession(
-            season: season,
-            race: race
+        let (session, circuit) = try await client.resolveLiveableSession(
+            fallbackCircuit: race.circuitName
         )
         return LiveFeed(
             sessionKey: session.session_key,
             circuitName: circuit,
-            // Read from the session OpenF1 actually resolved, never from the
-            // local calendar: it carries the type (practice/qualifying/race),
-            // the sprint-vs-Grand-Prix format behind the 12/10/8 vs 18/15/12
-            // segment lengths, and the scheduled length a practice clock needs.
             profile: SessionProfile(session: session),
             sessionEnd: session.date_end
         )

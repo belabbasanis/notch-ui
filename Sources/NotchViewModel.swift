@@ -35,6 +35,9 @@ enum NotchPhase: Equatable {
     /// countdown, championship top three.
     case dormant
 
+    /// Waiting on OpenF1 — the hover-open surface is the loading art.
+    case loading
+
     /// A session is under way — practice or qualifying.
     case live(SessionState)
 
@@ -104,6 +107,17 @@ final class NotchViewModel: ObservableObject {
     /// rotation so the sheet is not pulled out from under someone reading it,
     /// and disables the collapse-drag so it does not fight the scroll.
     @Published private(set) var isBrowsingList = false
+
+    /// True while hover-open is showing the loading art. Always starts on
+    /// expand (unless sign-in is up), holds for Loading A's 2s entrance,
+    /// then yields to live/result. Owned here so the handoff uses the VM
+    /// transaction, not a view-side `.animation(value:)`.
+    @Published private(set) var showsLoadingIntro = false
+
+    /// Figma `1075:2870` loop. Reduced motion skips the dwell.
+    private static let loadingIntroDuration: Duration = .seconds(2)
+
+    private var loadingIntroTask: Task<Void, Never>?
 
     /// Soft grass ambient bed — only while the grass slide is on stage.
     /// F1-only for now, so expand/collapse no longer starts it; keep the
@@ -197,16 +211,12 @@ final class NotchViewModel: ObservableObject {
         )
     }
 
-    /// What the island opens to. The terminal screen is much larger than the
-    /// dormant panel, so this follows the content rather than being a
-    /// constant — see `NotchMetrics.dormantOpenSize`.
-    var expandedSize: CGSize {
-        guard !requiresSignIn else { return NotchMetrics.dormantOpenSize }
-        switch phase {
-        case .live, .result: return NotchMetrics.openSize
-        case .dormant:       return NotchMetrics.dormantOpenSize
-        }
-    }
+    /// What the island opens to. One size for every state — loading, live,
+    /// result, dormant and sign-in — so the island never resizes under the
+    /// content; it only morphs between closed and open. Each panel fits
+    /// itself to this budget (`TerminalLayout` derives its inset and row
+    /// count from it).
+    var expandedSize: CGSize { NotchMetrics.openSize }
 
     var size: CGSize {
         presentation == .expanded ? expandedSize : collapsedSize
@@ -236,15 +246,19 @@ final class NotchViewModel: ObservableObject {
         guard presentation != .expanded else { return }
         withAnimation(presentationAnimation(opening: true, velocity: velocity)) {
             presentation = .expanded
+            if !requiresSignIn { showsLoadingIntro = true }
         }
         syncTableRotation()
+        scheduleLoadingIntroEnd()
     }
 
     func collapse(velocity: CGFloat? = nil) {
         guard presentation != .collapsed else { return }
+        cancelLoadingIntro()
         withAnimation(presentationAnimation(opening: false, velocity: velocity)) {
             presentation = .collapsed
             gestureProgress = 0
+            showsLoadingIntro = false
         }
         syncTableRotation(reset: true)
         grassAmbient.stop()
@@ -252,6 +266,24 @@ final class NotchViewModel: ObservableObject {
 
     func toggle() {
         presentation == .expanded ? collapse() : expand()
+    }
+
+    private func scheduleLoadingIntroEnd() {
+        cancelLoadingIntro()
+        guard showsLoadingIntro else { return }
+        let wait: Duration = reduceMotion ? .milliseconds(200) : Self.loadingIntroDuration
+        loadingIntroTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: wait)
+            guard let self, !Task.isCancelled else { return }
+            withAnimation(self.reduceMotion ? Self.reducedMotionAnimation : F1Theme.swap) {
+                self.showsLoadingIntro = false
+            }
+        }
+    }
+
+    private func cancelLoadingIntro() {
+        loadingIntroTask?.cancel()
+        loadingIntroTask = nil
     }
 
     /// Called from the panel as the pointer enters and leaves the list.
@@ -304,7 +336,7 @@ final class NotchViewModel: ObservableObject {
         switch phase {
         case .live(let session):  return session.cut != nil
         case .result(let result): return !result.traces.isEmpty
-        case .dormant:            return false
+        case .dormant, .loading:  return false
         }
     }
 
@@ -313,9 +345,9 @@ final class NotchViewModel: ObservableObject {
     /// somebody, the lap chart once the session is over.
     private var alternateView: TerminalTableView {
         switch phase {
-        case .live:    return .eliminations
-        case .result:  return .chart
-        case .dormant: return .standings
+        case .live:              return .eliminations
+        case .result:            return .chart
+        case .dormant, .loading: return .standings
         }
     }
 
@@ -384,6 +416,10 @@ final class NotchViewModel: ObservableObject {
     func refreshMetrics(screenUUID: String?) {
         self.screenUUID = screenUUID
         self.physicalNotchSize = closedNotchSize(screenUUID: screenUUID)
+        // The expanded header's top inset is sized to the cutout, so it has to
+        // be re-measured too — otherwise the island keeps the old display's
+        // clearance after being moved.
+        TerminalLayout.invalidateNotchClearance()
     }
 
     // MARK: - Demo cycling
@@ -398,13 +434,13 @@ final class NotchViewModel: ObservableObject {
 
     /// Dormant, then every synthetic state, then back to dormant.
     private var demoStates: [NotchPhase] {
-        [.dormant] + SessionState.previewAll.map { .live($0.state) }
+        [.loading, .dormant] + SessionState.previewAll.map { .live($0.state) }
     }
 
     /// Name of the state a further tap would land on. Useful when wiring this
     /// to anything that wants to label itself.
     var currentDemoName: String {
-        demoIndex == 0 ? "Dormant" : SessionState.previewAll[demoIndex - 1].name
+        demoIndex == 0 ? "Loading" : demoIndex == 1 ? "Dormant" : SessionState.previewAll[demoIndex - 2].name
     }
 
     /// Step to the next synthetic state.

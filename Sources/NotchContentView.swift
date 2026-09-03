@@ -235,7 +235,7 @@ struct NotchContentView: View {
     @ViewBuilder
     private var islandContent: some View {
         switch (vm.presentation, vm.phase) {
-        case (.collapsed, .dormant):
+        case (.collapsed, .dormant), (.collapsed, .loading):
             NotchPill(
                 trailing: data.race.raceStartUtc.map { .countdown($0) }
                     ?? .idle(data.race.countryCode),
@@ -313,16 +313,16 @@ struct NotchContentView: View {
             // here would push it down by the height of the notch and cost the
             // panel its last row. It carries its own insets in
             // `TerminalLayout` instead.
-            if !usesTerminalScreen {
+            if !usesFullBleed {
                 Spacer(minLength: vm.physicalNotchSize.height + PanelLayout.topClearance)
             }
             Group {
                 if showsSignIn {
                     OpenF1SignInPanel()
+                } else if vm.showsLoadingIntro || vm.phase == .loading {
+                    LoadingPanel()
                 } else {
                     switch vm.phase {
-                    case .dormant:
-                        RacePanel(data: data, animating: true)
                     case .live(let session):
                         LiveQualifyingPanel(
                             state: session,
@@ -341,27 +341,33 @@ struct NotchContentView: View {
                             animating: true,
                             onListHover: vm.setBrowsingList
                         )
+                    case .loading:
+                        LoadingPanel()
+                    case .dormant:
+                        RacePanel(data: data, animating: true)
                     }
                 }
             }
-            .padding(.horizontal, terminalOrSignIn ? 0 : PanelLayout.horizontalPadding)
-            .padding(.bottom, terminalOrSignIn ? 0 : PanelLayout.bottomPadding)
+            .id(vm.showsLoadingIntro)
+            .transition(swapTransition)
+            .padding(.horizontal, fullBleedOrSignIn ? 0 : PanelLayout.horizontalPadding)
+            .padding(.bottom, fullBleedOrSignIn ? 0 : PanelLayout.bottomPadding)
             .padding(.horizontal, showsSignIn ? 8 : 0)
             .padding(.bottom, showsSignIn ? 18 : 0)
         }
     }
 
-    /// Whether the current phase renders the terminal screen, which owns all
-    /// of its own padding.
-    private var usesTerminalScreen: Bool {
+    /// Terminal grid and loading art both bleed to the island edge.
+    private var usesFullBleed: Bool {
         if showsSignIn { return false }
+        if vm.showsLoadingIntro { return true }
         switch vm.phase {
-        case .live, .result: return true
-        case .dormant:       return false
+        case .live, .result, .loading: return true
+        case .dormant:                 return false
         }
     }
 
-    private var terminalOrSignIn: Bool { usesTerminalScreen || showsSignIn }
+    private var fullBleedOrSignIn: Bool { usesFullBleed || showsSignIn }
 
     /// Unsigned-in first expand: the island itself is the sign-in surface.
     private var showsSignIn: Bool {

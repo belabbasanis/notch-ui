@@ -47,54 +47,27 @@ final class OpenF1Client {
 
     // MARK: - Sessions
 
-    /// Prefer OpenF1's current session (`session_key=latest`), then the bundled
-    /// weekend schedule. Sign-in must not depend on a stale calendar window.
-    func resolveQualifyingSession(
-        season: Int,
-        race: RaceInfo,
+    /// The session OpenF1 currently calls latest, if it is something the
+    /// timing screen can show live (practice or qualifying in the live window).
+    ///
+    /// The bundled weekend is not consulted — that calendar goes stale the
+    /// moment the exported race ends, and the notch would sit on it forever.
+    func resolveLiveableSession(
+        fallbackCircuit: String,
         now: Date = .now
     ) async throws -> (session: OpenF1Session, circuitLabel: String) {
-        if let latest = try await fetchLatestSession() {
-            log.info(
-                "OpenF1 latest session \(latest.session_key) \(latest.session_name)"
-            )
-            // Both conditions, not either. `session_key=latest` returns
-            // whatever session ran most recently — Practice 1 on a Friday
-            // morning, the Grand Prix on a Sunday afternoon. Accepting a
-            // non-qualifying session here fed a two-hour race into the
-            // qualifying derivation: its race-control records carry no
-            // `qualifying_phase` at all, so the whole thing collapsed into a
-            // single fake "Q1" counting down from 18:00.
-            if latest.isQualifying, latest.isLiveNow(at: now) {
-                return (latest, latest.circuit_short_name ?? race.circuitName)
-            }
+        guard let latest = try await fetchLatestSession() else {
+            throw OpenF1ClientError.notFound
         }
-
-        let (sessionName, scheduledStart) = Self.qualifyingTarget(in: race, at: now)
-        // Filtered, not trusted: `session_name` is a server-side match and a
-        // qualifying-only feed must never be handed a practice or race key.
-        let sessions = try await fetchSessions(
-            year: season,
-            countryName: race.country,
-            sessionName: sessionName
-        ).filter(\.isQualifying)
-
-        guard !sessions.isEmpty else { throw OpenF1ClientError.notFound }
-
-        let chosen: OpenF1Session
-        if let scheduledStart {
-            chosen = sessions.min(by: {
-                abs($0.date_start.timeIntervalSince(scheduledStart))
-                    < abs($1.date_start.timeIntervalSince(scheduledStart))
-            }) ?? sessions[0]
-        } else {
-            chosen = sessions[0]
-        }
-
         log.info(
-            "Resolved OpenF1 session \(chosen.session_key) (\(chosen.session_name))"
+            "OpenF1 latest session \(latest.session_key) \(latest.session_name)"
         )
-        return (chosen, chosen.circuit_short_name ?? race.circuitName)
+        // A race has no lap-time grid. Attaching one used to collapse the
+        // whole session into a fake Q1 counting down from 18:00.
+        guard latest.isLiveable, latest.isLiveNow(at: now) else {
+            throw OpenF1ClientError.notFound
+        }
+        return (latest, latest.circuit_short_name ?? fallbackCircuit)
     }
 
     func fetchLatestSession() async throws -> OpenF1Session? {
@@ -105,63 +78,10 @@ final class OpenF1Client {
         return sessions.first
     }
 
-    /// Which qualifying segment the schedule says is active, if any.
-    static func qualifyingTarget(
-        in race: RaceInfo,
-        at now: Date = .now
-    ) -> (sessionName: String, scheduledStart: Date?) {
-        func inWindow(_ start: Date) -> Bool {
-            now >= start.addingTimeInterval(-600) && now <= start.addingTimeInterval(4_500)
-        }
-
-        if race.sprintWeekend,
-           let sq = race.weekend["sprintQualifying"],
-           inWindow(sq) {
-            return ("Sprint Qualifying", sq)
-        }
-
-        if let q = race.weekend["qualifying"], inWindow(q) {
-            return ("Qualifying", q)
-        }
-
-        // Manual start outside the window — prefer main qualifying.
-        return ("Qualifying", race.weekend["qualifying"] ?? race.weekend["sprintQualifying"])
-    }
-
-    func fetchSessions(
-        year: Int,
-        countryName: String,
-        sessionName: String
-    ) async throws -> [OpenF1Session] {
-        try await get("sessions", params: [
-            ("year", String(year)),
-            ("country_name", countryName),
-            ("session_name", sessionName),
-        ])
-    }
-
-    /// Every session of one race weekend.
-    ///
-    /// `year` + `country_name` can span two meetings in a season (Imola and
-    /// Monza are both Italy; the United States has three), so the meeting
-    /// nearest the bundled race date wins.
-    func fetchWeekend(season: Int, race: RaceInfo) async throws -> [OpenF1Session] {
-        let all: [OpenF1Session] = try await get("sessions", params: [
-            ("year", String(season)),
-            ("country_name", race.country),
-        ])
-        guard !all.isEmpty else { throw OpenF1ClientError.notFound }
-
-        let anchor = race.raceStartUtc ?? race.weekend["gp"] ?? all[0].date_start
-        let meetings = Dictionary(grouping: all, by: \.meeting_key)
-
-        let chosen = meetings.min { a, b in
-            let da = a.value.map { abs($0.date_start.timeIntervalSince(anchor)) }.min() ?? .infinity
-            let db = b.value.map { abs($0.date_start.timeIntervalSince(anchor)) }.min() ?? .infinity
-            return da < db
-        }
-
-        return (chosen?.value ?? all).sorted { $0.date_start < $1.date_start }
+    /// Every session of one meeting. `meeting_key` is unambiguous — year +
+    /// country can span two Italian races or three American ones.
+    func fetchSessions(meetingKey: Int) async throws -> [OpenF1Session] {
+        try await get("sessions", params: [("meeting_key", String(meetingKey))])
     }
 
     /// Final classification for a completed session. Historical, so free.

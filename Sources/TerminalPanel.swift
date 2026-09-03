@@ -283,12 +283,18 @@ struct TerminalStatus: Equatable {
     /// gets a pulse.
     var pulses: Bool = false
 
-    /// `6H 51M 23S`. Coarse above an hour, to the second below it — the last
+    /// When set, the header recomputes `value` from this instant every
+    /// second. Needed because the string includes seconds (`6H 51M 23S`)
+    /// and the session feed will not re-emit a result whose classification
+    /// has not changed.
+    var until: Date? = nil
+
+    /// `6H 51M 23S`. Coarse above a day, to the second below it — the last
     /// minute of a session is worth counting properly.
     static func countdown(_ state: String, until date: Date, now: Date = .now) -> TerminalStatus {
         let remaining = date.timeIntervalSince(now)
         guard remaining > 0 else {
-            return TerminalStatus(state: state, value: "NOW", tint: F1Theme.Terminal.ok)
+            return TerminalStatus(state: state, value: "NOW", tint: F1Theme.Terminal.ok, until: date)
         }
 
         let total = Int(remaining)
@@ -302,7 +308,7 @@ struct TerminalStatus: Equatable {
         else if minutes > 0 { value = "\(minutes)M \(seconds)S" }
         else                { value = "\(seconds)S" }
 
-        return TerminalStatus(state: state, value: value, tint: F1Theme.Terminal.ok)
+        return TerminalStatus(state: state, value: value, tint: F1Theme.Terminal.ok, until: date)
     }
 }
 
@@ -312,11 +318,11 @@ struct TerminalStatus: Equatable {
 /// panel are this view with different bindings.
 struct TerminalPanel: View {
 
-    /// Right-hand readout. Ticks itself when it is a countdown, so it is
-    /// passed as a closure of "now" rather than a fixed value.
+    /// Header readout. A status with `until` set ticks itself at 1 Hz;
+    /// everything else is a snapshot from the session feed.
     let status: TerminalStatus
 
-    /// Whether the status value should re-render every minute.
+    /// When false, even a countdown `until` is frozen (previews, collapsed).
     var ticking: Bool = false
 
     /// The POS header cell. Swapped for a warm `ELI` chip in the elimination
@@ -366,9 +372,10 @@ struct TerminalPanel: View {
     // MARK: Header
     //
     // One block, from Figma `1059:4122`: the event state and its countdown set
-    // large on the left, the mark and the round number on the right. It sits
-    // over the hardware cutout — the notch is ~185pt wide and the block is
-    // 482, so both halves are comfortably clear of it.
+    // large on the left, the mark and the round number on the right. The mark
+    // sits in the right ear, clear of the cutout. The state line does not —
+    // a live title is wider than the left ear — so `notchClearance` drops
+    // the whole block below the hardware.
     //
     // It replaces two separate pieces of chrome: a band carrying the F1 mark
     // and a LIVE badge, and a row carrying the circuit name and a small
@@ -382,25 +389,7 @@ struct TerminalPanel: View {
                     .font(F1Theme.Terminal.mono(TerminalLayout.stateSize, .bold))
                     .foregroundStyle(F1Theme.Terminal.muted)
 
-                Text(status.value)
-                    .font(F1Theme.Terminal.mono(TerminalLayout.countdownSize, .bold))
-                    .foregroundStyle(status.tint)
-                    .contentTransition(.numericText(countsDown: true))
-                    // One bump per tick through the final ten seconds. 180ms
-                    // total, so it has always finished before the next second
-                    // lands and two pulses can never overlap.
-                    .keyframeAnimator(
-                        initialValue: 1.0,
-                        trigger: status.value
-                    ) { view, scale in
-                        view.scaleEffect(
-                            status.pulses && !reduceMotion ? scale : 1,
-                            anchor: .leading
-                        )
-                    } keyframes: { _ in
-                        CubicKeyframe(1.06, duration: 0.06)
-                        CubicKeyframe(1.0, duration: 0.12)
-                    }
+                countdownReadout
             }
 
             Spacer(minLength: TerminalLayout.columnGap)
@@ -420,8 +409,50 @@ struct TerminalPanel: View {
         // 24pt inset — in the Figma frame the state line and the POS column
         // start on the same x. Only the vertical inset is the block's own.
         .padding(.horizontal, TerminalLayout.horizontalPadding)
-        .padding(.vertical, TerminalLayout.headerBlockPadding)
-        .frame(height: TerminalLayout.headerBlockHeight)
+        // Asymmetric: the top inset clears the hardware cutout, which the
+        // frame did not have to think about. See `notchClearance`.
+        .padding(.top, TerminalLayout.notchClearance)
+        .padding(.bottom, TerminalLayout.headerBlockPadding)
+        .frame(height: TerminalLayout.headerBlockHeight, alignment: .top)
+    }
+
+    /// Only the digits sit in the `TimelineView`. Wrapping the whole panel
+    /// (the old result path) rebuilt the grid every tick and still only
+    /// fired once a minute, so the seconds sat frozen until the table
+    /// rotated and remounted the view.
+    @ViewBuilder
+    private var countdownReadout: some View {
+        if ticking, let until = status.until {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                countdownText(
+                    TerminalStatus.countdown(status.state, until: until, now: context.date)
+                )
+            }
+        } else {
+            countdownText(status)
+        }
+    }
+
+    private func countdownText(_ status: TerminalStatus) -> some View {
+        Text(status.value)
+            .font(F1Theme.Terminal.mono(TerminalLayout.countdownSize, .bold))
+            .foregroundStyle(status.tint)
+            .contentTransition(.numericText(countsDown: true))
+            // One bump per tick through the final ten seconds. 180ms
+            // total, so it has always finished before the next second
+            // lands and two pulses can never overlap.
+            .keyframeAnimator(
+                initialValue: 1.0,
+                trigger: status.value
+            ) { view, scale in
+                view.scaleEffect(
+                    status.pulses && !reduceMotion ? scale : 1,
+                    anchor: .leading
+                )
+            } keyframes: { _ in
+                CubicKeyframe(1.06, duration: 0.06)
+                CubicKeyframe(1.0, duration: 0.12)
+            }
     }
 
     // MARK: Depth    // MARK: Depth

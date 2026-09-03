@@ -94,6 +94,11 @@ struct OpenF1Session: Decodable {
         let name = session_name.lowercased()
         return name.contains("qualifying") || name.contains("shootout")
     }
+
+    /// Practice and qualifying have a lap-time grid. A race does not.
+    var isLiveable: Bool {
+        SessionType.from(type: session_type, name: session_name) != .race
+    }
 }
 
 /// The whole recorded session, as written by `scripts/fetch-quali-fixture.mjs`.

@@ -106,7 +106,13 @@ enum TerminalLayout {
     static let columnGap = s(13.02)
 
     /// Inset from the island's edge to the grid.
-    static let horizontalPadding = s(63)
+    ///
+    /// Derived from the fixed island width, so the grid is centred and can
+    /// never be clipped: widen a column and this tightens instead. The floor
+    /// keeps a minimum gutter if the columns ever grow past the island.
+    static var horizontalPadding: CGFloat {
+        max(s(12), (NotchMetrics.openSize.width - gridWidth) / 2)
+    }
 
     /// Vertical rhythm between the header, the rules, the grid and the footer.
     static let sectionGap = s(13.02)
@@ -175,13 +181,34 @@ enum TerminalLayout {
     /// minute.
     static let rowHeight = chipHeight + s(3.255) * 2
 
-    /// How many rows the table shows. Five, per Figma `1040:21594` — seven
-    /// made the panel taller than the content justified.
-    static let visibleRows = 5
+    /// How many rows the table shows.
+    ///
+    /// Derived from what is left of the fixed island height once the header
+    /// block, the grid header, the footer and the paddings have taken their
+    /// share — so the list fills the panel exactly instead of overflowing it.
+    /// Figma `1040:21594` draws five; at 472×256 four fit, and the clamp
+    /// keeps at least three on a display with a very tall cutout.
+    static var visibleRows: Int {
+        let unit = rowHeight + rowGap
+        let fits = Int(((listBudget + rowGap) / unit).rounded(.down))
+        return max(3, min(5, fits))
+    }
+
+    /// Vertical space available to the standings list itself.
+    private static var listBudget: CGFloat {
+        NotchMetrics.openSize.height
+            - headerBlockHeight
+            - gridHeaderHeight
+            - gridInnerGap
+            - listTopPadding
+            - footerGap
+            - footerHeight
+            - bottomPadding
+    }
 
     // MARK: Status band
 
-    static let bottomPadding = s(19.531)
+    static let bottomPadding = s(10)
 
 
 
@@ -235,15 +262,16 @@ enum TerminalLayout {
 
     /// Height of the standings list. The chart plots into exactly this, so
     /// rotating between table and chart moves nothing.
-    static let listHeight: CGFloat = listTopPadding + plotHeight
+    static var listHeight: CGFloat { listTopPadding + plotHeight }
 
     /// The list minus its top padding — the space the rows themselves occupy,
     /// and therefore the space the chart plots into. The chart applies
     /// `listTopPadding` separately, exactly as `standings` does, so framing it
     /// to `listHeight` would count that padding twice and push every rule
     /// below it out of alignment with the table.
-    static let plotHeight: CGFloat =
+    static var plotHeight: CGFloat {
         rowHeight * CGFloat(visibleRows) + rowGap * CGFloat(visibleRows - 1)
+    }
 
     /// Width of the POS + DRIVER + TEAM columns and the gaps between them —
     /// where the chart's legend sits.
@@ -276,11 +304,53 @@ enum TerminalLayout {
     // above a circuit-name row — with one block: what is happening and when,
     // set large on the left, and the mark with the round number on the right.
 
-    /// Height of the whole header block.
-    static let headerBlockHeight = s(120)
+    /// Vertical space the hardware cutout claims at the top of the panel.
+    ///
+    /// The left column starts at `horizontalPadding` (~30pt). A live title
+    /// like `SPRINT QUALI · SQ1 LIVE` is ~138pt wide, so it ends around
+    /// x=168 — inside the 185pt cutout (x=144…329 on a 472pt island). The
+    /// left ear cannot hold that string, and shifting the column would
+    /// break alignment with POS. The block drops below the cutout instead.
+    ///
+    /// Same formula the dormant race panel already uses: measured cutout
+    /// plus `PanelLayout.topClearance`. A baked-in 40pt is 8pt of air on
+    /// this 14-inch (32pt) and only 3pt on a 16-inch (~37pt).
+    /// Cached: `visibleRows` reads this through `headerBlockHeight` on every
+    /// layout pass. Walking `NSScreen.screens` and reading `safeAreaInsets`
+    /// that often is real work for a value that only changes when displays
+    /// do.
+    private static var cachedClearance: CGFloat?
 
-    /// Inset inside it.
-    static let headerBlockPadding = s(24)
+    static var notchClearance: CGFloat {
+        if let cachedClearance { return cachedClearance }
+        let screen = NSScreen.screens.first(where: \.hasPhysicalNotch)
+        let cutout = screen?.notchSize.height ?? NotchMetrics.fallbackClosedSize.height
+        let value = cutout + PanelLayout.topClearance
+        cachedClearance = value
+        return value
+    }
+
+    /// Drop the cache after a display reconfiguration, so the header clears
+    /// whatever cutout the island has moved to.
+    static func invalidateNotchClearance() { cachedClearance = nil }
+
+    /// Laid-out height of the header's tallest column — the state line, the
+    /// gap, and the countdown. JetBrains Mono sets at about 1.35x its point
+    /// size.
+    private static let headerContentHeight: CGFloat =
+        stateSize * 1.35 + headerBlockGap + countdownSize * 1.35
+
+    /// Height of the whole header block. Derived rather than the frame's flat
+    /// 120, because the clearance has to come out of somewhere and the frame
+    /// had ~14pt of slack in it anyway.
+    static var headerBlockHeight: CGFloat {
+        notchClearance + headerContentHeight + headerBlockPadding
+    }
+
+    /// Inset inside it. Figma leaves 24; at a fixed 256 island the header was
+    /// eating 42% of the height and the list was down to two rows, so the
+    /// slack comes out of here first.
+    static let headerBlockPadding = s(10)
 
     /// Gap between the state line and the countdown under it.
     static let headerBlockGap = s(4)
@@ -301,20 +371,9 @@ enum TerminalLayout {
     static let roundSize = t(10)
 
     /// Space between the last row and the footer. Figma leaves 29 here, which
-    /// is where the bottom gradient does its work.
-    static let footerGap = s(29)
-
-    static let panelWidth: CGFloat = gridWidth + horizontalPadding * 2
-
-    /// Everything below the header block.
-    ///
-    /// No section rules any more — `1059:4122` removes all three dotted
-    /// separators, so the bands are held apart by spacing alone.
-    private static let screenHeight: CGFloat =
-        gridHeaderHeight + gridInnerGap + listHeight + footerGap + footerHeight
-
-    static let panelHeight: CGFloat =
-        headerBlockHeight + screenHeight + bottomPadding
+    /// is where the bottom gradient does its work — trimmed for the same
+    /// reason as `headerBlockPadding`, so the rows get the height instead.
+    static let footerGap = s(12)
 }
 
 // MARK: - Fixed canvas size
@@ -334,31 +393,20 @@ enum NotchMetrics {
     /// were clipped by the window rather than by the notch shape.
     static let windowSize = CGSize(width: 780, height: 480)
 
-    /// Size of the notch content when expanded.
+    /// Size of the notch content when expanded — ONE size, every state.
     ///
-    /// Sized to the terminal screen (`TerminalLayout`), which is the widest
-    /// and tallest thing the island shows: seven columns of timing data at
-    /// their Figma widths, seven rows, and the logo/status band beside the
-    /// hardware cutout. `RacePanel` is narrower than this and simply sits
-    /// inside it.
+    /// Figma `1075:2870` (the loading frame) at 472×256. Loading, the timing
+    /// terminal, the finished-session panel, the dormant race panel and the
+    /// sign-in form all open to exactly this, so the island never resizes
+    /// between states — it only ever morphs between closed and open.
     ///
-    /// Derived rather than typed so a column-width change cannot silently
-    /// clip the last sector column — see `TerminalLayout.panelWidth`.
-    static let openSize = CGSize(
-        width: TerminalLayout.panelWidth,
-        height: TerminalLayout.panelHeight
-    )
-
-    /// Size of the notch content when expanded onto something that is NOT the
-    /// terminal screen: the dormant race panel, and the sign-in form.
-    ///
-    /// The island is one surface, so growing it for the timing grid grows it
-    /// for everything — and `RacePanel` is a header, a circuit trace and three
-    /// standings rows, which at 608x382 floats in about 190pt of void. The
-    /// expanded size is therefore a function of phase, exactly as the
-    /// collapsed size already is (`NotchViewModel.collapsedSize`): the notch
-    /// is as big as what it has to say.
-    static let dormantOpenSize = CGSize(width: 520, height: 190)
+    /// This used to be derived from `TerminalLayout`, and the terminal was
+    /// therefore the thing that decided how big the island was. That is now
+    /// inverted: this constant is the budget, and `TerminalLayout` derives
+    /// its horizontal inset and row count to fit inside it (see
+    /// `TerminalLayout.horizontalPadding` / `visibleRows`), so widening a
+    /// column tightens the grid instead of growing the notch.
+    static let openSize = CGSize(width: 472, height: 256)
 
     /// Fallback closed size on Macs with no physical notch (external displays,
     /// pre-2021 hardware). Roughly matches a 14" MacBook Pro notch.

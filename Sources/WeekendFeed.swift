@@ -11,11 +11,13 @@
 //  watch a whole qualifying session and then find the island had nothing to
 //  say about it thirty seconds after the flag.
 //
-//  So this owns the weekend rather than a session:
+//  OpenF1 `session_key=latest` is the source of truth, not the bundled
+//  `notch-data.json` weekend. That export goes stale the moment the race
+//  ends, and the notch would sit on championship standings forever.
 //
-//      a session is running        → attach a LiveFeed, forward its state
-//      one finished this weekend   → its classification, until the next starts
-//      otherwise                   → dormant, and the countdown takes over
+//      latest is live and liveable → attach a LiveFeed, forward its state
+//      otherwise                   → classification of the last finished
+//                                    session on that meeting
 //
 
 import Foundation
@@ -28,17 +30,15 @@ final class WeekendFeed: SessionFeed {
 
     var onChange: ((NotchPhase) -> Void)?
 
-    private let season: Int
     private let race: RaceInfo
     private let client: OpenF1Client
 
     private var supervisor: Task<Void, Never>?
     private var lastPhase: NotchPhase?
 
-    /// The weekend's sessions, from OpenF1. Refreshed rarely — a calendar does
-    /// not move during a session.
+    /// The meeting OpenF1 currently calls latest, and every session in it.
+    private var latestSession: OpenF1Session?
     private var sessions: [OpenF1Session] = []
-    private var sessionsFetchedAt: Date?
 
     /// The attached live feed and the session it belongs to.
     private var live: LiveFeed?
@@ -49,24 +49,10 @@ final class WeekendFeed: SessionFeed {
     /// does not change, so it is fetched once per session per launch.
     private var results: [Int: SessionResultState] = [:]
 
-    /// How often the supervisor re-evaluates while nothing is live.
+    /// How often the supervisor re-asks OpenF1 for `session_key=latest`.
     private static let idleInterval: TimeInterval = 20
 
-    /// How often the weekend's session list is refreshed.
-    private static let calendarTTL: TimeInterval = 30 * 60
-
-    /// A session counts as running from shortly before its scheduled start
-    /// until a little after its scheduled end, which covers a red-flagged
-    /// session running long.
-    private static let leadIn: TimeInterval = 120
-    private static let runOver: TimeInterval = 15 * 60
-
-    /// How long after the weekend's last session the notch keeps showing a
-    /// result before falling back to the countdown.
-    private static let weekendTail: TimeInterval = 6 * 60 * 60
-
-    init(season: Int, race: RaceInfo, client: OpenF1Client = .shared) {
-        self.season = season
+    init(season _: Int, race: RaceInfo, client: OpenF1Client = .shared) {
         self.race = race
         self.client = client
     }
@@ -75,6 +61,7 @@ final class WeekendFeed: SessionFeed {
 
     func start() {
         guard supervisor == nil else { return }
+        emit(.loading)
         supervisor = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.evaluate()
@@ -93,8 +80,8 @@ final class WeekendFeed: SessionFeed {
     // MARK: Supervision
 
     private func evaluate() async {
-        await refreshCalendarIfStale()
-        guard !sessions.isEmpty else { return }
+        await refreshFromAPI()
+        guard latestSession != nil || !sessions.isEmpty else { return }
 
         let now = Date()
 
@@ -115,18 +102,29 @@ final class WeekendFeed: SessionFeed {
         }
     }
 
-    private func refreshCalendarIfStale() async {
-        if let sessionsFetchedAt,
-           Date().timeIntervalSince(sessionsFetchedAt) < Self.calendarTTL,
-           !sessions.isEmpty {
-            return
-        }
+    /// `session_key=latest` is the source of truth, not the bundled race.
+    private func refreshFromAPI() async {
         do {
-            sessions = try await client.fetchWeekend(season: season, race: race)
-            sessionsFetchedAt = Date()
-            log.info("Weekend calendar: \(self.sessions.count) sessions")
+            guard let latest = try await client.fetchLatestSession() else {
+                log.error("OpenF1 latest returned empty")
+                return
+            }
+            let meetingChanged = latest.meeting_key != latestSession?.meeting_key
+            latestSession = latest
+
+            if meetingChanged || sessions.isEmpty {
+                if let key = latest.meeting_key {
+                    sessions = try await client.fetchSessions(meetingKey: key)
+                        .sorted { $0.date_start < $1.date_start }
+                } else {
+                    sessions = [latest]
+                }
+                log.info(
+                    "OpenF1 latest \(latest.session_key) \(latest.session_name), meeting \(self.sessions.count) sessions"
+                )
+            }
         } catch {
-            log.error("Weekend calendar failed: \(error.localizedDescription)")
+            log.error("OpenF1 latest failed: \(error.localizedDescription)")
         }
     }
 
@@ -135,23 +133,22 @@ final class WeekendFeed: SessionFeed {
     }
 
     private func runningSession(at now: Date) -> OpenF1Session? {
-        sessions.first { session in
-            now >= session.date_start.addingTimeInterval(-Self.leadIn)
-                && now <= scheduledEnd(of: session).addingTimeInterval(Self.runOver)
+        if let latest = latestSession, latest.isLiveNow(at: now) {
+            return latest
         }
+        return sessions.first { $0.isLiveNow(at: now) }
     }
 
     /// Practice and qualifying get live timing. A race does not: the expanded
     /// panel is built around lap times and an elimination cut, and a race has
     /// neither — it wants a lap counter and intervals, which is its own
     /// layout. Until that exists, a running race shows the last completed
-    /// session rather than a countdown that has already expired.
+    /// session rather than a fake Q1.
     ///
     /// Live data is also the paid half of OpenF1, so without a sign-in there
     /// is nothing to attach to and the result path is the honest answer.
     private func isLiveable(_ session: OpenF1Session) -> Bool {
-        guard OpenF1Auth.shared.isSignedIn else { return false }
-        return SessionType.from(type: session.session_type, name: session.session_name) != .race
+        OpenF1Auth.shared.isSignedIn && session.isLiveable
     }
 
     // MARK: Live child
@@ -201,18 +198,11 @@ final class WeekendFeed: SessionFeed {
 
     // MARK: Results
 
-    /// The classification of the most recent session that has finished, while
-    /// the weekend is still on.
+    /// The classification of the most recent finished session on the
+    /// meeting OpenF1 currently points at. No weekend-tail cutoff — the
+    /// bundled calendar must not send the notch back to championship
+    /// standings because a local export expired.
     private func lastResult(at now: Date) async -> SessionResultState? {
-        guard let first = sessions.first?.date_start,
-              let last = sessions.map(scheduledEnd(of:)).max()
-        else { return nil }
-
-        // Outside the weekend the countdown is the right thing to show again.
-        guard now >= first.addingTimeInterval(-Self.leadIn),
-              now <= last.addingTimeInterval(Self.weekendTail)
-        else { return nil }
-
         guard let finished = sessions
             .filter({ scheduledEnd(of: $0) <= now })
             .max(by: { scheduledEnd(of: $0) < scheduledEnd(of: $1) })
